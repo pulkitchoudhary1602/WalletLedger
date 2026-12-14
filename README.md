@@ -1,7 +1,9 @@
 # WalletLedger
 
-FastAPI and PostgreSQL 16 service. So far it has a health endpoint, the database
-models and the first Alembic migration.
+FastAPI and PostgreSQL 16 service. It has user accounts, deposits and
+transfers, recorded as double-entry ledger entries. All amounts are integer paise.
+
+Transfers are not yet safe under concurrent requests.
 
 ## Requirements
 
@@ -42,14 +44,23 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 
 Interactive API docs are at http://127.0.0.1:8000/docs.
 
+## Endpoints
+
+| Endpoint | Body | Purpose |
+|---|---|---|
+| `POST /accounts` | `name` | Create a user account |
+| `GET /accounts/{id}` | | Show id, name and balance |
+| `POST /accounts/{id}/deposits` | `amount_paise` | Deposit from the `external` system account |
+| `POST /transfers` | `from_account_id`, `to_account_id`, `amount_paise` | Move money between user accounts |
+
 ## Test
 
 ```powershell
 pytest
 ```
 
-The model tests need the database running with migrations applied. They roll back
-their data. The health test does not need the database.
+All tests except the health test need the database running with migrations
+applied. They roll back their data.
 
 ## Database
 

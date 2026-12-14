@@ -1,6 +1,16 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app.routes import router
+from app.services import WalletError
 
 app = FastAPI(title="WalletLedger")
+app.include_router(router)
+
+
+@app.exception_handler(WalletError)
+def handle_wallet_error(request: Request, exc: WalletError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
 
 
 @app.get("/health")

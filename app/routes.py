@@ -1,0 +1,53 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Path, status
+from sqlalchemy.orm import Session
+
+from app import services
+from app.db import get_session
+from app.models import Account, Transfer
+from app.schemas import (
+    MAX_BIGINT,
+    AccountCreate,
+    AccountOut,
+    DepositCreate,
+    TransferCreate,
+    TransferOut,
+)
+
+router = APIRouter()
+
+SessionDep = Annotated[Session, Depends(get_session)]
+PathAccountId = Annotated[int, Path(ge=1, le=MAX_BIGINT)]
+
+
+@router.post(
+    "/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED
+)
+def create_account(body: AccountCreate, session: SessionDep) -> Account:
+    return services.create_user_account(session, body.name)
+
+
+@router.get("/accounts/{account_id}", response_model=AccountOut)
+def read_account(account_id: PathAccountId, session: SessionDep) -> Account:
+    return services.get_account(session, account_id)
+
+
+@router.post(
+    "/accounts/{account_id}/deposits",
+    response_model=TransferOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_deposit(
+    account_id: PathAccountId, body: DepositCreate, session: SessionDep
+) -> Transfer:
+    return services.deposit(session, account_id, body.amount_paise)
+
+
+@router.post(
+    "/transfers", response_model=TransferOut, status_code=status.HTTP_201_CREATED
+)
+def create_transfer(body: TransferCreate, session: SessionDep) -> Transfer:
+    return services.transfer_between_users(
+        session, body.from_account_id, body.to_account_id, body.amount_paise
+    )

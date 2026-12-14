@@ -31,6 +31,12 @@ class Account(Base):
             "account_type = 'system' OR balance_paise >= 0",
             name="ck_accounts_user_balance_non_negative",
         ),
+        Index(
+            "uq_accounts_system_name",
+            "name",
+            unique=True,
+            postgresql_where=text("account_type = 'system'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)

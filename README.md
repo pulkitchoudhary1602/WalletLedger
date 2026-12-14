@@ -1,7 +1,7 @@
 # WalletLedger
 
-FastAPI and PostgreSQL 16 service. This is the project skeleton: a health
-endpoint, database wiring and Alembic. There are no models or migrations yet.
+FastAPI and PostgreSQL 16 service. So far it has a health endpoint, the database
+models and the first Alembic migration.
 
 ## Requirements
 
@@ -30,7 +30,7 @@ Run these from the project root with the virtual environment active.
 
 ```powershell
 docker compose up -d --wait    # start PostgreSQL and wait until it is healthy
-alembic upgrade head           # apply migrations (none yet)
+alembic upgrade head           # apply migrations
 uvicorn app.main:app --reload  # start the API; Ctrl+C stops it
 ```
 
@@ -48,7 +48,8 @@ Interactive API docs are at http://127.0.0.1:8000/docs.
 pytest
 ```
 
-The health test does not need the database.
+The model tests need the database running with migrations applied. They roll back
+their data. The health test does not need the database.
 
 ## Database
 

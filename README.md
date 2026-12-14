@@ -62,6 +62,20 @@ pytest
 All tests except the health test need the database running with migrations
 applied. They roll back their data.
 
+## Concurrency demo
+
+With the server running, send 50 simultaneous transfers from an account that can
+afford only one:
+
+```powershell
+python -m scripts.concurrency_demo  # optional argument: base URL of the server
+```
+
+It ends with PASS or FAIL. FAIL is expected for now, because transfers are not
+yet safe under concurrent requests. The result depends on timing, so a single
+PASS does not prove that transfers are safe. The server and the script must use the same
+`DATABASE_URL`. The demo accounts and transfers stay in the database.
+
 ## Database
 
 PostgreSQL listens on `127.0.0.1:5435`, not the usual 5432, to avoid clashing

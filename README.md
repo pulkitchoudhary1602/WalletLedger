@@ -3,7 +3,8 @@
 FastAPI and PostgreSQL 16 service. It has user accounts, deposits and
 transfers, recorded as double-entry ledger entries. All amounts are integer paise.
 
-Transfers are not yet safe under concurrent requests.
+Transfers are safe under concurrent requests: each one locks both account rows, in
+ascending id order, before it checks funds and updates balances.
 
 ## Requirements
 
@@ -64,17 +65,22 @@ applied. They roll back their data.
 
 ## Concurrency demo
 
-With the server running, send 50 simultaneous transfers from an account that can
-afford only one:
+With the server running, the demo sends 50 simultaneous transfers in each of two
+scenarios:
+
+1. **Overspend:** one account sends to several receivers but can afford only one
+   transfer. PASS needs exactly 1 success and balances that match the ledger.
+2. **Both directions:** two funded accounts send to each other, which would
+   deadlock if rows were locked in an inconsistent order. PASS needs every
+   transfer to succeed and balances that match the ledger.
 
 ```powershell
 python -m scripts.concurrency_demo  # optional argument: base URL of the server
 ```
 
-It ends with PASS or FAIL. FAIL is expected for now, because transfers are not
-yet safe under concurrent requests. The result depends on timing, so a single
-PASS does not prove that transfers are safe. The server and the script must use the same
-`DATABASE_URL`. The demo accounts and transfers stay in the database.
+It ends with an overall PASS or FAIL. The result depends on timing, so run it
+several times rather than trusting a single PASS. The server and the script must
+use the same `DATABASE_URL`. The demo accounts and transfers stay in the database.
 
 ## Database
 

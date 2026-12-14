@@ -66,6 +66,26 @@ def _require_user_account(session: Session, account_id: int) -> None:
         raise SystemAccountNotAllowed(f"Account {account_id} is a system account")
 
 
+def _lock_accounts(session: Session, *account_ids: int) -> dict[int, Account]:
+    """Lock the account rows until the transaction ends and return them by id."""
+    accounts = {}
+    # Always lock in ascending id order. If A->B and B->A locked in their own
+    # order, each could hold one row while waiting for the other: a deadlock.
+    for account_id in sorted(account_ids):
+        account = session.scalars(
+            select(Account)
+            .where(Account.id == account_id)
+            .with_for_update()
+            # The session may have loaded this account before the lock was held.
+            # Without this, it would keep that old balance.
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        if account is None:
+            raise AccountNotFound(f"Account {account_id} not found")
+        accounts[account_id] = account
+    return accounts
+
+
 def _post_transfer(
     session: Session, from_account_id: int, to_account_id: int, amount_paise: int
 ) -> Transfer:
@@ -77,12 +97,12 @@ def _post_transfer(
     if from_account_id == to_account_id:
         raise SameAccount("Source and destination accounts must be different")
 
-    # NOT CONCURRENCY-SAFE, on purpose. The balances are read without a lock and
-    # the new values are computed in Python, so two transfers running at once can
-    # read the same balance and one can overwrite the other's update.
-    # This is fixed in step 4.
-    source = get_account(session, from_account_id)
-    destination = get_account(session, to_account_id)
+    # Lock before checking funds or writing anything. Other transfers on these
+    # accounts wait here until this one commits, so the balances read below
+    # cannot change before the new ones are saved.
+    accounts = _lock_accounts(session, from_account_id, to_account_id)
+    source = accounts[from_account_id]
+    destination = accounts[to_account_id]
 
     # System accounts may go negative: 'external' is the source of all deposits.
     if source.account_type == "user" and source.balance_paise < amount_paise:

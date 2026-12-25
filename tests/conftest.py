@@ -1,0 +1,36 @@
+"""Fixtures for tests that use the database.
+
+Each test runs inside one outer transaction that is always rolled back. The
+service's commits only release savepoints inside it, so no data is left behind.
+"""
+
+from collections.abc import Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Connection
+from sqlalchemy.orm import Session
+
+from app.db import engine, get_session
+from app.main import app
+
+
+@pytest.fixture
+def connection() -> Iterator[Connection]:
+    with engine.connect() as connection:
+        outer = connection.begin()
+        yield connection
+        outer.rollback()
+
+
+@pytest.fixture
+def client(connection: Connection) -> Iterator[TestClient]:
+    def override_get_session() -> Iterator[Session]:
+        with Session(
+            connection, join_transaction_mode="create_savepoint"
+        ) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_get_session
+    yield TestClient(app)
+    app.dependency_overrides.clear()

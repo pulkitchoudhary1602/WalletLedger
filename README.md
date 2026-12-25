@@ -51,6 +51,7 @@ Interactive API docs are at http://127.0.0.1:8000/docs.
 |---|---|---|
 | `POST /accounts` | `name` | Create a user account |
 | `GET /accounts/{id}` | | Show id, name and balance |
+| `GET /accounts/{id}/statement` | | List ledger entries with a running balance |
 | `POST /accounts/{id}/deposits` | `amount_paise` | Deposit from the `external` system account |
 | `POST /transfers` | `from_account_id`, `to_account_id`, `amount_paise` | Move money between user accounts |
 
@@ -66,6 +67,20 @@ $headers = @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }
 Invoke-RestMethod http://127.0.0.1:8000/accounts/2/deposits -Method Post `
   -Headers $headers -ContentType "application/json" -Body '{"amount_paise": 500}'
 ```
+
+### Statements
+
+`GET /accounts/{id}/statement?limit=50&after_id=<entry id>` lists an account's
+ledger entries, oldest first. It works for user and system accounts.
+
+- `limit`: 1-200, default 50.
+- `after_id`: return only entries with a larger id. To get the next page, pass
+  the previous response's `next_after_id`, which is `null` on the last page.
+
+Each entry has `id`, `transfer_id`, `direction`, `amount_paise`, `created_at`,
+`counterparty_account_id` and `balance_after_paise`, the account's balance just
+after that entry. The response also has the account's current `balance_paise`,
+read in the same query as the entries.
 
 ## Test
 

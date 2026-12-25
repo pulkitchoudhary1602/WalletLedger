@@ -1,12 +1,12 @@
 import hashlib
 import json
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, case, cast, func, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models import Account, IdempotencyKey, LedgerEntry, Transfer
-from app.schemas import TransferOut
+from app.schemas import Statement, StatementEntry, TransferOut
 
 EXTERNAL_ACCOUNT_NAME = "external"
 
@@ -49,6 +49,70 @@ def get_account(session: Session, account_id: int) -> Account:
     if account is None:
         raise AccountNotFound(f"Account {account_id} not found")
     return account
+
+
+def get_statement(
+    session: Session, account_id: int, limit: int, after_id: int | None
+) -> Statement:
+    """Return up to `limit` ledger entries with id > after_id, oldest first.
+
+    One SQL statement reads the page and the current balance, so both come from
+    the same snapshot even if a transfer commits meanwhile.
+    """
+    signed_amount = case(
+        (LedgerEntry.direction == "credit", LedgerEntry.amount_paise),
+        else_=-LedgerEntry.amount_paise,
+    )
+    history = (
+        select(
+            LedgerEntry.id,
+            LedgerEntry.transfer_id,
+            LedgerEntry.direction,
+            LedgerEntry.amount_paise,
+            LedgerEntry.created_at,
+            case(
+                (LedgerEntry.direction == "debit", Transfer.to_account_id),
+                else_=Transfer.from_account_id,
+            ).label("counterparty_account_id"),
+            # Running total over the account's whole history, so the balance is
+            # right on every page. SUM of BIGINT is NUMERIC in PostgreSQL, so cast.
+            cast(func.sum(signed_amount).over(order_by=LedgerEntry.id), BigInteger)
+            .label("balance_after_paise"),
+        )
+        .join(Transfer, Transfer.id == LedgerEntry.transfer_id)
+        .where(LedgerEntry.account_id == account_id)
+        .subquery()
+    )
+    # Filter after the window has run, so earlier entries still count. One extra
+    # row tells us whether there is another page.
+    page = select(history)
+    if after_id is not None:
+        page = page.where(history.c.id > after_id)
+    page = page.order_by(history.c.id).limit(limit + 1).subquery()
+
+    # LEFT JOIN, so an account with no entries in the page still returns its row.
+    rows = session.execute(
+        select(Account.balance_paise, page)
+        .select_from(Account)
+        .outerjoin(page, true())
+        .where(Account.id == account_id)
+        .order_by(page.c.id)
+    ).all()
+    if not rows:
+        raise AccountNotFound(f"Account {account_id} not found")
+
+    entries = [
+        StatementEntry.model_validate(row._mapping)
+        for row in rows
+        if row.id is not None
+    ]
+    has_more = len(entries) > limit
+    entries = entries[:limit]
+    return Statement(
+        balance_paise=rows[0].balance_paise,
+        entries=entries,
+        next_after_id=entries[-1].id if has_more else None,
+    )
 
 
 # deposit() and transfer_between_users() run in one transaction, committed once at

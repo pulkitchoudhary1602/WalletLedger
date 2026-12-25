@@ -40,6 +40,23 @@ class TransferCreate(BaseModel):
     amount_paise: AmountPaise
 
 
+class StatementEntry(BaseModel):
+    id: int
+    transfer_id: int
+    direction: str
+    amount_paise: int
+    created_at: datetime
+    counterparty_account_id: int
+    balance_after_paise: int
+
+
+class Statement(BaseModel):
+    balance_paise: int
+    entries: list[StatementEntry]
+    # Pass as after_id to get the next page. None on the last page.
+    next_after_id: int | None
+
+
 class TransferOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

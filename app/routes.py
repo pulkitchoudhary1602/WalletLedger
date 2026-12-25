@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Path, status
+from fastapi import APIRouter, Depends, Header, Path, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -12,6 +12,7 @@ from app.schemas import (
     AccountCreate,
     AccountOut,
     DepositCreate,
+    Statement,
     TransferCreate,
     TransferOut,
 )
@@ -39,6 +40,16 @@ def create_account(body: AccountCreate, session: SessionDep) -> Account:
 @router.get("/accounts/{account_id}", response_model=AccountOut)
 def read_account(account_id: PathAccountId, session: SessionDep) -> Account:
     return services.get_account(session, account_id)
+
+
+@router.get("/accounts/{account_id}/statement", response_model=Statement)
+def read_statement(
+    account_id: PathAccountId,
+    session: SessionDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    after_id: Annotated[int | None, Query(ge=1, le=MAX_BIGINT)] = None,
+) -> Statement:
+    return services.get_statement(session, account_id, limit, after_id)
 
 
 @router.post(

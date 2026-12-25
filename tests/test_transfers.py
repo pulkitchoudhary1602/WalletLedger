@@ -1,62 +1,14 @@
-"""These tests need the database running with migrations applied.
+"""These tests need the database running with migrations applied. The fixtures
+in conftest.py roll back their data."""
 
-Each test runs inside one outer transaction that is always rolled back. The
-service's commits only release savepoints inside it, so no data is left behind.
-"""
-
-from collections.abc import Iterator
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection, func, select
-from sqlalchemy.orm import Session
 
-from app.db import engine, get_session
-from app.main import app
 from app.models import Account, IdempotencyKey, LedgerEntry, Transfer
-
-
-@pytest.fixture
-def connection() -> Iterator[Connection]:
-    with engine.connect() as connection:
-        outer = connection.begin()
-        yield connection
-        outer.rollback()
-
-
-@pytest.fixture
-def client(connection: Connection) -> Iterator[TestClient]:
-    def override_get_session() -> Iterator[Session]:
-        with Session(
-            connection, join_transaction_mode="create_savepoint"
-        ) as session:
-            yield session
-
-    app.dependency_overrides[get_session] = override_get_session
-    yield TestClient(app)
-    app.dependency_overrides.clear()
-
-
-def post(client: TestClient, path: str, body: dict, key: str | None = None):
-    """POST with the given Idempotency-Key, or a new one."""
-    return client.post(path, json=body, headers={"Idempotency-Key": key or str(uuid4())})
-
-
-def create_account(client: TestClient, name: str, balance_paise: int = 0) -> int:
-    response = client.post("/accounts", json={"name": name})
-    assert response.status_code == 201
-    account_id = response.json()["id"]
-    if balance_paise:
-        response = post(
-            client, f"/accounts/{account_id}/deposits", {"amount_paise": balance_paise}
-        )
-        assert response.status_code == 201
-    return account_id
-
-
-def balance(client: TestClient, account_id: int) -> int:
-    return client.get(f"/accounts/{account_id}").json()["balance_paise"]
+from tests.helpers import balance, create_account, post
 
 
 def external_account(connection: Connection):

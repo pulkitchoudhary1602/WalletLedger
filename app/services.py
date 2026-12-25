@@ -62,6 +62,21 @@ def get_account(session: Session, account_id: int) -> Account:
     return account
 
 
+def list_user_accounts(
+    session: Session, limit: int, after_id: int | None
+) -> tuple[list[Account], int | None]:
+    """Return up to `limit` user accounts with id > after_id, by id, and the
+    after_id of the next page (None on the last page)."""
+    query = select(Account).where(Account.account_type == "user")
+    if after_id is not None:
+        query = query.where(Account.id > after_id)
+    # One extra row tells us whether there is another page.
+    accounts = list(session.scalars(query.order_by(Account.id).limit(limit + 1)))
+    has_more = len(accounts) > limit
+    accounts = accounts[:limit]
+    return accounts, (accounts[-1].id if has_more else None)
+
+
 def get_statement(
     session: Session, account_id: int, limit: int, after_id: int | None
 ) -> Statement:

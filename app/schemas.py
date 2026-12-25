@@ -30,6 +30,12 @@ class AccountOut(BaseModel):
     balance_paise: int
 
 
+class AccountPage(BaseModel):
+    accounts: list[AccountOut]
+    # Pass as after_id to get the next page. None on the last page.
+    next_after_id: int | None
+
+
 class DepositCreate(BaseModel):
     amount_paise: AmountPaise
 

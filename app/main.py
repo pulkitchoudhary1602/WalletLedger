@@ -1,12 +1,24 @@
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.config import CORS_ORIGINS
 from app.retry import RetriesExhausted
 from app.routes import router
 from app.services import WalletError
 
 app = FastAPI(title="WalletLedger")
 app.include_router(router)
+# Lets the browser frontend call the API from the listed origins. No cookies or
+# other credentials are used, so none are allowed.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "Idempotency-Key"],
+    expose_headers=["Retry-After"],
+)
 
 
 @app.exception_handler(WalletError)

@@ -1,0 +1,233 @@
+@import '@fontsource-variable/manrope';
+@import '@fontsource-variable/geist-mono';
+@import 'tailwindcss';
+
+/* ------------------------------------------------------------------------
+   Colour tokens. Every colour in the app comes from these variables.
+   Dark is the default; [data-theme='light'] swaps the values.
+   ------------------------------------------------------------------------ */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --ink-0: #070b0c; /* deepest: page edges, inputs */
+  --ink-1: #0b1112; /* page background */
+  --ink-2: #10181a; /* raised surfaces */
+  --ink-3: #152022; /* hover, nested surfaces */
+  --ink-4: #1c292c; /* skeletons, pressed */
+  --line: rgb(236 228 210 / 0.08);
+  --line-strong: rgb(236 228 210 / 0.15);
+
+  --text: #efe8d8; /* warm ivory */
+  --text-muted: #aaa597;
+  --text-faint: #8a877c;
+
+  --gold: #d9bd84; /* the one accent */
+  --gold-strong: #e6cc95;
+  --gold-soft: rgb(217 189 132 / 0.12);
+  --on-gold: #17130a;
+
+  --credit: #63c99c;
+  --credit-soft: rgb(99 201 156 / 0.12);
+  --debit: #f08a73;
+  --debit-soft: rgb(240 138 115 / 0.12);
+
+  --shadow-card: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 12px 32px -16px rgb(0 0 0 / 0.7),
+    0 2px 6px -2px rgb(0 0 0 / 0.4);
+  --shadow-lift: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 24px 48px -20px rgb(0 0 0 / 0.8),
+    0 4px 12px -4px rgb(0 0 0 / 0.5);
+  --grain-opacity: 0.05;
+  --glass: rgb(11 17 18 / 0.72);
+  --scrim: rgb(3 6 7 / 0.66);
+
+  /* Wallet tiles: deep tinted inks, all within the palette. */
+  --tile-a1: #12302b;
+  --tile-a2: #0b1715;
+  --tile-b1: #2e2715;
+  --tile-b2: #13110b;
+  --tile-c1: #1a2a33;
+  --tile-c2: #0c1418;
+  --tile-text: #f3ecdc;
+  --tile-muted: rgb(243 236 220 / 0.68);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --ink-0: #fffdf8;
+  --ink-1: #f5f1e8; /* ivory paper */
+  --ink-2: #fdfbf6;
+  --ink-3: #efe9dc;
+  --ink-4: #e6dfcf;
+  --line: rgb(30 36 33 / 0.1);
+  --line-strong: rgb(30 36 33 / 0.18);
+
+  --text: #151b1b;
+  --text-muted: #4f5552;
+  --text-faint: #646966;
+
+  --gold: #85672a; /* darker so it passes AA as text on ivory */
+  --gold-strong: #6f5521;
+  --gold-soft: rgb(133 103 42 / 0.1);
+  --on-gold: #fffaf0;
+
+  --credit: #12704b;
+  --credit-soft: rgb(18 112 75 / 0.09);
+  --debit: #a83f2b;
+  --debit-soft: rgb(168 63 43 / 0.08);
+
+  --shadow-card: 0 1px 0 rgb(255 255 255 / 0.8) inset, 0 10px 28px -18px rgb(40 32 16 / 0.35),
+    0 1px 3px rgb(40 32 16 / 0.08);
+  --shadow-lift: 0 1px 0 rgb(255 255 255 / 0.8) inset, 0 22px 44px -22px rgb(40 32 16 / 0.42),
+    0 3px 8px rgb(40 32 16 / 0.08);
+  --grain-opacity: 0.035;
+  --glass: rgb(245 241 232 / 0.78);
+  --scrim: rgb(21 27 27 / 0.38);
+
+  /* Tiles stay dark in light mode: they read as physical cards on paper. */
+  --tile-a1: #17403a;
+  --tile-a2: #0e2320;
+  --tile-b1: #4a3d1e;
+  --tile-b2: #221b0d;
+  --tile-c1: #22394a;
+  --tile-c2: #111d26;
+}
+
+@theme {
+  --font-sans: 'Manrope Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+
+  --color-ink-0: var(--ink-0);
+  --color-ink-1: var(--ink-1);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-4: var(--ink-4);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-text: var(--text);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+  --color-gold: var(--gold);
+  --color-gold-strong: var(--gold-strong);
+  --color-gold-soft: var(--gold-soft);
+  --color-on-gold: var(--on-gold);
+  --color-credit: var(--credit);
+  --color-credit-soft: var(--credit-soft);
+  --color-debit: var(--debit);
+  --color-debit-soft: var(--debit-soft);
+  --color-tile-text: var(--tile-text);
+  --color-tile-muted: var(--tile-muted);
+
+  --shadow-card: var(--shadow-card);
+  --shadow-lift: var(--shadow-lift);
+
+  --radius-card: 20px;
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ------------------------------------------------------------------------ */
+
+html {
+  background: var(--ink-1);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-feature-settings: 'cv11', 'ss01';
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  min-height: 100dvh;
+  background:
+    radial-gradient(1200px 600px at 85% -10%, var(--gold-soft), transparent 60%),
+    var(--ink-1);
+  background-attachment: fixed;
+}
+
+/* A fixed layer of fine grain over the whole page. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: var(--grain-opacity);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+::selection {
+  background: var(--gold);
+  color: var(--on-gold);
+}
+
+/* Custom focus ring: a gold outline with a gap, only for keyboard focus. In the
+   base layer, so a utility such as focus-visible:outline-none can override it
+   (text inputs show focus on their field border instead). */
+@layer base {
+  :focus {
+    outline: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--gold);
+    outline-offset: 3px;
+    border-radius: 10px;
+  }
+}
+
+/* All money, ids and keys: tabular figures so columns line up. */
+.figures {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-feature-settings: 'tnum', 'zero';
+  letter-spacing: -0.01em;
+}
+
+.surface {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ink-2) 100%, white 1.5%), var(--ink-2));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+
+.eyebrow {
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.skeleton {
+  background: linear-gradient(90deg, var(--ink-3), var(--ink-4), var(--ink-3));
+  background-size: 200% 100%;
+  animation: shimmer 1.4s var(--ease-out-soft) 6; /* a few passes, never forever */
+  border-radius: 10px;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.sr-only-focusable:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

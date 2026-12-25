@@ -12,6 +12,7 @@ from app.schemas import (
     MAX_BIGINT,
     AccountCreate,
     AccountOut,
+    AccountPage,
     DepositCreate,
     Reconciliation,
     Statement,
@@ -44,6 +45,23 @@ def create_account(body: AccountCreate, new_session: NewSession) -> AccountOut:
     with new_session() as session:
         account = services.create_user_account(session, body.name)
         return AccountOut.model_validate(account)
+
+
+@router.get("/accounts", response_model=AccountPage)
+def list_accounts(
+    new_session: NewSession,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    after_id: Annotated[int | None, Query(ge=1, le=MAX_BIGINT)] = None,
+) -> AccountPage:
+    """User accounts only, by id. System accounts are never listed."""
+    with new_session() as session:
+        accounts, next_after_id = services.list_user_accounts(
+            session, limit, after_id
+        )
+        return AccountPage(
+            accounts=[AccountOut.model_validate(a) for a in accounts],
+            next_after_id=next_after_id,
+        )
 
 
 @router.get("/accounts/{account_id}", response_model=AccountOut)

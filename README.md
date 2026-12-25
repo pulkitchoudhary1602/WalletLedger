@@ -2,6 +2,7 @@
 
 FastAPI and PostgreSQL 16 service. It has user accounts, deposits and
 transfers, recorded as double-entry ledger entries. All amounts are integer paise.
+A browser console for the API lives in `frontend/` (see [Frontend](#frontend)).
 
 Transfers are safe under concurrent requests: each one locks both account rows, in
 ascending id order, before it checks funds and updates balances. The
@@ -12,6 +13,7 @@ ascending id order, before it checks funds and updates balances. The
 - Windows with PowerShell
 - Python 3.13
 - Docker Desktop, running
+- Node.js 24 and npm, only for the frontend
 
 ## Setup
 
@@ -51,6 +53,7 @@ Interactive API docs are at http://127.0.0.1:8000/docs.
 | Endpoint | Body | Purpose |
 |---|---|---|
 | `POST /accounts` | `name` | Create a user account |
+| `GET /accounts` | | List user accounts by id, a page at a time |
 | `GET /accounts/{id}` | | Show id, name and balance |
 | `GET /accounts/{id}/statement` | | List ledger entries with a running balance |
 | `POST /accounts/{id}/deposits` | `amount_paise` | Deposit from one of the external system accounts |
@@ -80,6 +83,34 @@ $headers = @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }
 Invoke-RestMethod http://127.0.0.1:8000/accounts/2/deposits -Method Post `
   -Headers $headers -ContentType "application/json" -Body '{"amount_paise": 500}'
 ```
+
+### Account list
+
+`GET /accounts?limit=50&after_id=<id>` returns user accounts (never the system
+accounts) in ascending id order, with id, name and balance. `limit` is 1-200,
+default 50. It uses keyset pagination like the statement: pass the response's
+`next_after_id` as `after_id` to get the next page; it is `null` on the last page.
+
+```json
+{"accounts": [{"id": 11, "name": "Asha", "balance_paise": 250075}], "next_after_id": null}
+```
+
+### Browser access (CORS)
+
+Browsers may call the API only from the origins in `WALLETLEDGER_CORS_ORIGINS`,
+a comma-separated list. The default is `http://localhost:5173`, the frontend's
+development server. Set it in the shell that starts the API, for example for a
+deployed frontend:
+
+```powershell
+$env:WALLETLEDGER_CORS_ORIGINS = "http://localhost:5173,https://wallet-demo.example.com"
+uvicorn app.main:app
+```
+
+Origins must match exactly: scheme, host and port, with no trailing slash. The
+API allows `GET` and `POST`, the `Content-Type` and `Idempotency-Key` request
+headers, and lets the browser read the `Retry-After` response header. It allows
+no credentials: there are no cookies or logins to send.
 
 ### External accounts
 
@@ -168,6 +199,61 @@ sync endpoint's response in a worker thread. Under load, every thread then
 waits for a connection while every connection waits for a thread, until requests
 fail after 30 seconds. `tests/test_pool_starvation.py` checks this.
 
+## Frontend
+
+`frontend/` is a demo console for the API, built with Vite, React, TypeScript,
+Tailwind CSS and Motion. It has three views: wallets, a wallet's page (balance,
+deposit, send, statement) and the audit (`GET /reconciliation`). It formats and
+parses money as integer paise with string arithmetic only, never floats.
+
+It also shows idempotency at work. Each payment attempt gets a key from
+`crypto.randomUUID()` before its first request. After a network error, a
+15-second timeout or a 503, the Retry button resends the same request with the
+same key, after `Retry-After` seconds if the server sent it. "Request details"
+under each payment shows the key, status and response, and can send the same
+request again to show the identical stored response. "Simulate a lost reply"
+sends the payment but discards the server's answer, so you can retry it and see
+that the money moved only once.
+
+It is a demo without authentication: anyone who can open it can see every
+wallet and move money between them. Use play money only.
+
+### Run in development
+
+Start the database and the API as in [Run](#run), then in a second window:
+
+```powershell
+cd frontend
+npm install      # first time only
+npm run dev      # http://localhost:5173 ; Ctrl+C stops it
+```
+
+In development the page calls `/api/...`, and the Vite server forwards those
+requests to `http://127.0.0.1:8000` (see `frontend/vite.config.ts`), so no
+`.env` file and no CORS setting are needed.
+
+### Build a static site
+
+`VITE_API_URL` is the API's base URL. Vite reads it when building and writes it
+into the JavaScript files, so set it in the shell before `npm run build`:
+
+```powershell
+cd frontend
+$env:VITE_API_URL = "https://api.example.com"
+npm run build    # writes frontend/dist
+npm run preview  # optional: serve dist at http://localhost:4173
+```
+
+Without `VITE_API_URL` the build calls `/api` on its own host, which only works
+behind a proxy that forwards `/api` to the API. Changing the URL needs a new
+build. Add the site's origin to `WALLETLEDGER_CORS_ORIGINS` on the API (see
+[Browser access](#browser-access-cors)), for example
+`http://localhost:4173` for `npm run preview`.
+
+`dist` can be served by any static host. The app uses normal paths such as
+`/wallets/12`, so configure the host to answer unknown paths with `index.html`;
+otherwise reloading such a page gives the host's 404.
+
 ## Idempotency key cleanup
 
 Every successful deposit and transfer stores its key, so the table grows forever
@@ -209,8 +295,8 @@ variable on Windows, or on the crontab line before the command.
 pytest
 ```
 
-All tests except the health test need the database running with migrations
-applied. They leave no data behind: most run inside a transaction that is rolled
+All tests except the health and CORS tests need the database running with
+migrations applied. They leave no data behind: most run inside a transaction that is rolled
 back, and the pool test only reads.
 
 ## Concurrency demo

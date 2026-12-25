@@ -1,11 +1,12 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, status
+from fastapi import APIRouter, Depends, Header, Path, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app import services
 from app.db import get_session
-from app.models import Account, Transfer
+from app.models import Account, IdempotencyKey
 from app.schemas import (
     MAX_BIGINT,
     AccountCreate,
@@ -19,6 +20,13 @@ router = APIRouter()
 
 SessionDep = Annotated[Session, Depends(get_session)]
 PathAccountId = Annotated[int, Path(ge=1, le=MAX_BIGINT)]
+IdempotencyKeyHeader = Annotated[
+    str, Header(alias="Idempotency-Key", min_length=1, max_length=255)
+]
+
+
+def stored_response(record: IdempotencyKey) -> JSONResponse:
+    return JSONResponse(status_code=record.response_status, content=record.response_body)
 
 
 @router.post(
@@ -39,15 +47,26 @@ def read_account(account_id: PathAccountId, session: SessionDep) -> Account:
     status_code=status.HTTP_201_CREATED,
 )
 def create_deposit(
-    account_id: PathAccountId, body: DepositCreate, session: SessionDep
-) -> Transfer:
-    return services.deposit(session, account_id, body.amount_paise)
+    account_id: PathAccountId,
+    body: DepositCreate,
+    idempotency_key: IdempotencyKeyHeader,
+    session: SessionDep,
+) -> JSONResponse:
+    record = services.deposit(session, idempotency_key, account_id, body.amount_paise)
+    return stored_response(record)
 
 
 @router.post(
     "/transfers", response_model=TransferOut, status_code=status.HTTP_201_CREATED
 )
-def create_transfer(body: TransferCreate, session: SessionDep) -> Transfer:
-    return services.transfer_between_users(
-        session, body.from_account_id, body.to_account_id, body.amount_paise
+def create_transfer(
+    body: TransferCreate, idempotency_key: IdempotencyKeyHeader, session: SessionDep
+) -> JSONResponse:
+    record = services.transfer_between_users(
+        session,
+        idempotency_key,
+        body.from_account_id,
+        body.to_account_id,
+        body.amount_paise,
     )
+    return stored_response(record)

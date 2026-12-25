@@ -1,7 +1,12 @@
+import hashlib
+import json
+
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models import Account, LedgerEntry, Transfer
+from app.models import Account, IdempotencyKey, LedgerEntry, Transfer
+from app.schemas import TransferOut
 
 EXTERNAL_ACCOUNT_NAME = "external"
 
@@ -28,6 +33,10 @@ class InsufficientFunds(WalletError):
     status_code = 409
 
 
+class IdempotencyKeyReused(WalletError):
+    status_code = 422
+
+
 def create_user_account(session: Session, name: str) -> Account:
     account = Account(name=name, account_type="user")
     session.add(account)
@@ -42,23 +51,99 @@ def get_account(session: Session, account_id: int) -> Account:
     return account
 
 
-def deposit(session: Session, account_id: int, amount_paise: int) -> Transfer:
+# deposit() and transfer_between_users() run in one transaction, committed once at
+# the end. They return the saved idempotency record, which holds the response. If
+# anything raises, nothing is committed and closing the session rolls it all back,
+# including the key, so the client can retry with the same key.
+
+
+def deposit(
+    session: Session, idempotency_key: str, account_id: int, amount_paise: int
+) -> IdempotencyKey:
     """Move money into a user account from the 'external' system account."""
+    request_hash = _hash_request(
+        "deposit", account_id=account_id, amount_paise=amount_paise
+    )
+    record = _claim_key(session, idempotency_key, request_hash)
+    if record.response_status is not None:
+        return record
+
     _require_user_account(session, account_id)
     external_id = session.scalars(
         select(Account.id).where(
             Account.account_type == "system", Account.name == EXTERNAL_ACCOUNT_NAME
         )
     ).one()
-    return _post_transfer(session, external_id, account_id, amount_paise)
+    transfer = _post_transfer(session, external_id, account_id, amount_paise)
+    return _save_response_and_commit(session, record, transfer)
 
 
 def transfer_between_users(
-    session: Session, from_account_id: int, to_account_id: int, amount_paise: int
-) -> Transfer:
+    session: Session,
+    idempotency_key: str,
+    from_account_id: int,
+    to_account_id: int,
+    amount_paise: int,
+) -> IdempotencyKey:
+    request_hash = _hash_request(
+        "transfer",
+        from_account_id=from_account_id,
+        to_account_id=to_account_id,
+        amount_paise=amount_paise,
+    )
+    record = _claim_key(session, idempotency_key, request_hash)
+    if record.response_status is not None:
+        return record
+
     _require_user_account(session, from_account_id)
     _require_user_account(session, to_account_id)
-    return _post_transfer(session, from_account_id, to_account_id, amount_paise)
+    transfer = _post_transfer(session, from_account_id, to_account_id, amount_paise)
+    return _save_response_and_commit(session, record, transfer)
+
+
+def _hash_request(endpoint: str, **params: int) -> str:
+    canonical = json.dumps({"endpoint": endpoint, **params}, sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _claim_key(session: Session, key: str, request_hash: str) -> IdempotencyKey:
+    """Claim a new key, or return the record of the request that already used it.
+
+    A newly claimed record has no response yet. A record from an earlier request
+    always has one, because the key and the response are committed together.
+    """
+    # If another transaction has claimed this key but not finished, this waits for
+    # it: after a commit nothing is inserted, after a rollback this claim succeeds.
+    claimed = session.scalars(
+        insert(IdempotencyKey)
+        .values(key=key, request_hash=request_hash)
+        .on_conflict_do_nothing(index_elements=[IdempotencyKey.key])
+        .returning(IdempotencyKey)
+    ).one_or_none()
+    if claimed is not None:
+        return claimed
+
+    existing = session.scalars(
+        select(IdempotencyKey).where(IdempotencyKey.key == key)
+    ).one()
+    if existing.request_hash != request_hash:
+        raise IdempotencyKeyReused(
+            "Idempotency-Key was already used for a different request"
+        )
+    return existing
+
+
+def _save_response_and_commit(
+    session: Session, record: IdempotencyKey, transfer: Transfer
+) -> IdempotencyKey:
+    record.transfer_id = transfer.id
+    record.response_status = 201
+    record.response_body = TransferOut.model_validate(transfer).model_dump(mode="json")
+    session.commit()
+    # Read the body back as JSONB stored it, so that the first response and every
+    # replay are identical, including the order of the fields.
+    session.refresh(record)
+    return record
 
 
 def _require_user_account(session: Session, account_id: int) -> None:
@@ -89,10 +174,9 @@ def _lock_accounts(session: Session, *account_ids: int) -> dict[int, Account]:
 def _post_transfer(
     session: Session, from_account_id: int, to_account_id: int, amount_paise: int
 ) -> Transfer:
-    """Record a transfer, its two ledger entries and both new balances, then commit.
+    """Record a transfer, its two ledger entries and both new balances.
 
-    All checks run before the first write. If a write fails, nothing is committed
-    and closing the session rolls the transaction back.
+    The caller commits.
     """
     if from_account_id == to_account_id:
         raise SameAccount("Source and destination accounts must be different")
@@ -134,5 +218,4 @@ def _post_transfer(
     )
     source.balance_paise = source.balance_paise - amount_paise
     destination.balance_paise = destination.balance_paise + amount_paise
-    session.commit()
     return transfer

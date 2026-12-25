@@ -54,6 +54,19 @@ Interactive API docs are at http://127.0.0.1:8000/docs.
 | `POST /accounts/{id}/deposits` | `amount_paise` | Deposit from the `external` system account |
 | `POST /transfers` | `from_account_id`, `to_account_id`, `amount_paise` | Move money between user accounts |
 
+Deposits and transfers require an `Idempotency-Key` header of 1-255 characters.
+Use a new key, such as a UUID, for each new operation, and the same key to retry it:
+
+- Same key, same request: returns the original response without moving money again.
+- Same key, different request: rejected with 422.
+- A failed request does not use up its key, so it can be retried with the same one.
+
+```powershell
+$headers = @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }
+Invoke-RestMethod http://127.0.0.1:8000/accounts/2/deposits -Method Post `
+  -Headers $headers -ContentType "application/json" -Body '{"amount_paise": 500}'
+```
+
 ## Test
 
 ```powershell
@@ -65,14 +78,17 @@ applied. They roll back their data.
 
 ## Concurrency demo
 
-With the server running, the demo sends 50 simultaneous transfers in each of two
-scenarios:
+With the server running, the demo sends 50 simultaneous requests in each of
+three scenarios:
 
 1. **Overspend:** one account sends to several receivers but can afford only one
    transfer. PASS needs exactly 1 success and balances that match the ledger.
 2. **Both directions:** two funded accounts send to each other, which would
    deadlock if rows were locked in an inconsistent order. PASS needs every
    transfer to succeed and balances that match the ledger.
+3. **Same key:** one transfer is sent 50 times with the same `Idempotency-Key`.
+   PASS needs exactly 1 transfer, identical responses and balances that match the
+   ledger.
 
 ```powershell
 python -m scripts.concurrency_demo  # optional argument: base URL of the server

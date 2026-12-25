@@ -62,6 +62,8 @@ Use a new key, such as a UUID, for each new operation, and the same key to retry
 - Same key, same request: returns the original response without moving money again.
 - Same key, different request: rejected with 422.
 - A failed request does not use up its key, so it can be retried with the same one.
+- Keys are deleted after 24 hours by a cleanup script (see below). After that, the
+  same key counts as new and moves money again.
 
 ```powershell
 $headers = @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }
@@ -104,6 +106,41 @@ Each problem names its check, the total number of failures and up to 100 ids
 ```powershell
 python -m scripts.reconcile  # prints the report; exits with 1 if not ok
 ```
+
+## Idempotency key cleanup
+
+Every deposit and transfer stores its key, so the table grows forever unless old
+keys are deleted. The retention window is how long a client can safely retry: a
+retry within the window returns the original response, but after the key is
+deleted the same key is treated as a new request and moves money again. Clients
+must therefore not retry requests older than the window. Transfers and ledger
+entries are never deleted, so reconciliation is not affected.
+
+```powershell
+python -m scripts.cleanup_idempotency_keys             # delete keys older than 24 hours
+python -m scripts.cleanup_idempotency_keys --hours 48  # keep 48 hours instead (at least 1)
+python -m scripts.cleanup_idempotency_keys --dry-run   # only print how many would go
+```
+
+It deletes in batches of 1000, committing after each one, and measures age by
+the database clock. Running it once an hour keeps each run small.
+
+To schedule it on Windows with Task Scheduler, replace `C:\path\to\WalletLedger`
+with the project folder:
+
+```powershell
+schtasks /Create /TN "WalletLedger key cleanup" /SC HOURLY /TR "cmd /c cd /d C:\path\to\WalletLedger && .venv\Scripts\python.exe -m scripts.cleanup_idempotency_keys"
+```
+
+On Linux, add a line like this with `crontab -e`:
+
+```
+0 * * * * cd /path/to/WalletLedger && .venv/bin/python -m scripts.cleanup_idempotency_keys
+```
+
+A scheduled task does not see variables set in your shell. If you use
+`DATABASE_URL`, set it for the task too, for example as a system environment
+variable on Windows, or on the crontab line before the command.
 
 ## Test
 

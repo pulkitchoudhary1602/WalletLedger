@@ -93,6 +93,8 @@ class LedgerEntry(Base):
 
 class IdempotencyKey(Base):
     __tablename__ = "idempotency_keys"
+    # For deleting expired keys: see app/cleanup.py.
+    __table_args__ = (Index("ix_idempotency_keys_created_at", "created_at"),)
 
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     request_hash: Mapped[str] = mapped_column(Text)

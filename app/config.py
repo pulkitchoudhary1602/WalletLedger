@@ -6,3 +6,7 @@ DEV_DATABASE_URL = (
 )
 
 DATABASE_URL = os.environ.get("DATABASE_URL", DEV_DATABASE_URL)
+
+# For measurements only: with WALLETLEDGER_SINGLE_EXTERNAL=1, every deposit comes
+# from the first external account instead of a random one of all ten.
+SINGLE_EXTERNAL_ACCOUNT = os.environ.get("WALLETLEDGER_SINGLE_EXTERNAL") == "1"

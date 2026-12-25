@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Connection, func, select, text
 
 from app.models import Account, LedgerEntry
-from tests.helpers import balance, create_account, post
+from tests.helpers import balance, create_account, deposit_sources, post
 
 
 def statement(client: TestClient, account_id: int, **params) -> dict:
@@ -44,14 +44,6 @@ def alice_and_bob(client: TestClient) -> tuple[int, int]:
     return alice, bob
 
 
-def external_id(connection: Connection) -> int:
-    return connection.scalar(
-        select(Account.id).where(
-            Account.account_type == "system", Account.name == "external"
-        )
-    )
-
-
 def test_empty_account(client: TestClient):
     alice = create_account(client, "alice")
 
@@ -66,13 +58,13 @@ def test_running_balance_after_deposits_and_transfers(
     client: TestClient, connection: Connection, alice_and_bob: tuple[int, int]
 ):
     alice, bob = alice_and_bob
-    external = external_id(connection)
+    first_source, second_source = deposit_sources(connection, alice)
 
     result = statement(client, alice)
 
     assert summary(result["entries"]) == [
-        ("credit", 500, external, 500),
-        ("credit", 300, external, 800),
+        ("credit", 500, first_source, 500),
+        ("credit", 300, second_source, 800),
         ("debit", 200, bob, 600),
         ("credit", 50, bob, 650),
     ]
@@ -101,10 +93,10 @@ def test_second_page_continues_the_running_balance(
 
 
 def test_system_account_statement(client: TestClient, connection: Connection):
-    external = external_id(connection)
     # Skip entries that were already in the database before this test.
     last_id_before = connection.scalar(select(func.max(LedgerEntry.id)))
     alice = create_account(client, "alice", balance_paise=500)
+    [external] = deposit_sources(connection, alice)
     params = {"after_id": last_id_before} if last_id_before else {}
 
     result = statement(client, external, **params)
@@ -144,7 +136,7 @@ def test_statement_matches_the_old_window_function(
     client: TestClient, connection: Connection, alice_and_bob: tuple[int, int]
 ):
     """The stored balances give the same output as the running sum used before."""
-    for account_id in (*alice_and_bob, external_id(connection)):
+    for account_id in (*alice_and_bob, *deposit_sources(connection, alice_and_bob[0])):
         expected = connection.execute(
             text("""
                 SELECT id, sum(CASE WHEN direction = 'credit' THEN amount_paise

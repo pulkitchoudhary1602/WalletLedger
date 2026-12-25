@@ -52,7 +52,7 @@ Interactive API docs are at http://127.0.0.1:8000/docs.
 | `POST /accounts` | `name` | Create a user account |
 | `GET /accounts/{id}` | | Show id, name and balance |
 | `GET /accounts/{id}/statement` | | List ledger entries with a running balance |
-| `POST /accounts/{id}/deposits` | `amount_paise` | Deposit from the `external` system account |
+| `POST /accounts/{id}/deposits` | `amount_paise` | Deposit from one of the external system accounts |
 | `GET /reconciliation` | | Check that balances, transfers and ledger agree |
 | `POST /transfers` | `from_account_id`, `to_account_id`, `amount_paise` | Move money between user accounts |
 
@@ -70,6 +70,18 @@ $headers = @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }
 Invoke-RestMethod http://127.0.0.1:8000/accounts/2/deposits -Method Post `
   -Headers $headers -ContentType "application/json" -Body '{"amount_paise": 500}'
 ```
+
+### External accounts
+
+Deposits come from ten system accounts, `external` and `external-2` to
+`external-10`. Each deposit takes one of them at random, so deposits into
+different wallets do not all queue for the lock on a single account. The list is
+read from the database on every deposit, by account type and name. System
+accounts can go negative, and cannot receive deposits or transfers. All
+balances together, system accounts included, always sum to 0.
+
+For measurements only, start the server with `WALLETLEDGER_SINGLE_EXTERNAL=1` to
+make every deposit use `external`.
 
 ### Statements
 
@@ -176,8 +188,8 @@ applied. They roll back their data.
 
 ## Concurrency demo
 
-With the server running, the demo sends 50 simultaneous requests in each of
-three scenarios:
+With the server running, the demo sends simultaneous requests in four scenarios,
+50 at a time in the first three:
 
 1. **Overspend:** one account sends to several receivers but can afford only one
    transfer. PASS needs exactly 1 success and balances that match the ledger.
@@ -187,6 +199,9 @@ three scenarios:
 3. **Same key:** one transfer is sent 50 times with the same `Idempotency-Key`.
    PASS needs exactly 1 transfer, identical responses and balances that match the
    ledger.
+4. **Many deposits:** 100 simultaneous deposits into 100 different wallets. PASS
+   needs every deposit to succeed and balances that match the ledger. It prints
+   how many external accounts were used and how long the deposits took.
 
 Finally it calls `GET /reconciliation`, which must report ok for the whole
 database.

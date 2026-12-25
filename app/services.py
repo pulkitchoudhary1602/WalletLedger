@@ -1,15 +1,16 @@
 import hashlib
 import json
+import random
 
-from sqlalchemy import case, select, true
+from sqlalchemy import case, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.config import SINGLE_EXTERNAL_ACCOUNT
 from app.models import Account, IdempotencyKey, LedgerEntry, Transfer
 from app.retry import RetryableError, run_with_retry
 from app.schemas import Statement, StatementEntry, TransferOut
 
-EXTERNAL_ACCOUNT_NAME = "external"
 
 
 class WalletError(Exception):
@@ -126,7 +127,7 @@ def get_statement(
 def deposit(
     session: Session, idempotency_key: str, account_id: int, amount_paise: int
 ) -> IdempotencyKey:
-    """Move money into a user account from the 'external' system account."""
+    """Move money into a user account from one of the external system accounts."""
     return run_with_retry(
         session,
         "deposit",
@@ -164,12 +165,8 @@ def _deposit_once(
         return record
 
     _require_user_account(session, account_id)
-    external_id = session.scalars(
-        select(Account.id).where(
-            Account.account_type == "system", Account.name == EXTERNAL_ACCOUNT_NAME
-        )
-    ).one()
-    transfer = _post_transfer(session, external_id, account_id, amount_paise)
+    source_id = _pick_deposit_source(_external_account_ids(session))
+    transfer = _post_transfer(session, source_id, account_id, amount_paise)
     return _save_response_and_commit(session, record, transfer)
 
 
@@ -194,6 +191,30 @@ def _transfer_once(
     _require_user_account(session, to_account_id)
     transfer = _post_transfer(session, from_account_id, to_account_id, amount_paise)
     return _save_response_and_commit(session, record, transfer)
+
+
+def _external_account_ids(session: Session) -> list[int]:
+    """The ids of all external system accounts, oldest first.
+
+    Read on every deposit rather than cached, so it is always current. It is a
+    small read of the system rows, through the partial index on their names.
+    """
+    return session.scalars(
+        select(Account.id)
+        .where(
+            Account.account_type == "system",
+            or_(Account.name == "external", Account.name.like("external-%")),
+        )
+        .order_by(Account.id)
+    ).all()
+
+
+def _pick_deposit_source(external_ids: list[int]) -> int:
+    # A random source spreads deposits over several rows, so deposits to
+    # different wallets do not all wait for the lock on one external account.
+    if SINGLE_EXTERNAL_ACCOUNT:
+        return external_ids[0]
+    return random.choice(external_ids)
 
 
 def _hash_request(endpoint: str, **params: int) -> str:
@@ -285,7 +306,7 @@ def _post_transfer(
     source = accounts[from_account_id]
     destination = accounts[to_account_id]
 
-    # System accounts may go negative: 'external' is the source of all deposits.
+    # System accounts may go negative: they are the source of all deposits.
     if source.account_type == "user" and source.balance_paise < amount_paise:
         raise InsufficientFunds(f"Account {from_account_id} has insufficient funds")
 

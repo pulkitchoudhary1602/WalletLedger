@@ -3,6 +3,7 @@
 Scenario 1: one sender, several receivers, and money for only one transfer.
 Scenario 2: two funded accounts sending to each other at the same time.
 Scenario 3: the same request repeated with one Idempotency-Key.
+Scenario 4: many deposits into different wallets at once, timed.
 Finally, GET /reconciliation must report that the whole database is consistent.
 
 Run from the project root:
@@ -13,7 +14,9 @@ The server must use the same database as app/config.py. The accounts and
 transfers created here are committed and stay in that database.
 """
 
+import json
 import sys
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -26,6 +29,9 @@ from app.db import SessionLocal
 from app.models import Account, LedgerEntry, Transfer
 
 REQUESTS = 50
+# Above about 150 simultaneous requests the server can stall on database
+# connections, so this stays below that.
+DEPOSITS = 100
 
 
 def new_key() -> dict[str, str]:
@@ -46,39 +52,54 @@ def create_account(client: httpx2.Client, name: str, deposit_paise: int = 0) -> 
     return account_id
 
 
+def send_at_once(
+    client: httpx2.Client,
+    requests: list[tuple[int, str, dict]],
+    shared_key: dict[str, str] | None = None,
+) -> tuple[list[tuple[str, str]], float]:
+    """Send every (account to warm up, path, body) request at the same time.
+
+    Each request gets a new key unless shared_key is given. Returns one
+    (outcome, response body) per request, and the seconds the requests took.
+    """
+    barrier = Barrier(len(requests))
+
+    def send(request: tuple[int, str, dict]) -> tuple[str, str]:
+        _, path, body = request
+        headers = shared_key or new_key()
+        barrier.wait()  # hold every thread until all are ready
+        try:
+            response = client.post(path, json=body, headers=headers)
+            return f"HTTP {response.status_code}", response.text
+        except httpx2.HTTPError as exc:
+            return type(exc).__name__, ""
+
+    with ThreadPoolExecutor(len(requests)) as pool:
+        # Warm up with simultaneous reads, so connections are already open. On a
+        # cold server the first request often commits before the others start,
+        # which hides concurrency bugs.
+        list(pool.map(lambda request: client.get(f"/accounts/{request[0]}"), requests))
+        start = time.perf_counter()
+        responses = list(pool.map(send, requests))
+        return responses, time.perf_counter() - start
+
+
 def send_transfers(
     client: httpx2.Client,
     pairs: list[tuple[int, int]],
     amount_paise: int,
     shared_key: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
-    """Send one transfer per (from, to) pair, all at once.
-
-    Each request gets a new key unless shared_key is given. Returns one
-    (outcome, response body) per request.
-    """
-    barrier = Barrier(len(pairs))
-
-    def send(pair: tuple[int, int]) -> tuple[str, str]:
-        body = {
-            "from_account_id": pair[0],
-            "to_account_id": pair[1],
-            "amount_paise": amount_paise,
-        }
-        headers = shared_key or new_key()
-        barrier.wait()  # hold every thread until all are ready
-        try:
-            response = client.post("/transfers", json=body, headers=headers)
-            return f"HTTP {response.status_code}", response.text
-        except httpx2.HTTPError as exc:
-            return type(exc).__name__, ""
-
-    with ThreadPoolExecutor(len(pairs)) as pool:
-        # Warm up with simultaneous reads, so connections are already open. On a
-        # cold server the first transfer often commits before the others start,
-        # which hides concurrency bugs.
-        list(pool.map(lambda pair: client.get(f"/accounts/{pair[0]}"), pairs))
-        return list(pool.map(send, pairs))
+    """Send one transfer per (from, to) pair, all at once."""
+    requests = [
+        (
+            sender,
+            "/transfers",
+            {"from_account_id": sender, "to_account_id": receiver, "amount_paise": amount_paise},
+        )
+        for sender, receiver in pairs
+    ]
+    return send_at_once(client, requests, shared_key)[0]
 
 
 def read_balances(account_ids: list[int]) -> dict[int, tuple[int, int]]:
@@ -164,6 +185,22 @@ def same_key(client: httpx2.Client) -> bool:
     return passed and transfers == 1 and distinct == 1
 
 
+def many_deposits(client: httpx2.Client) -> bool:
+    print(f"Scenario 4: {DEPOSITS} deposits of 100 paise into {DEPOSITS} wallets at once")
+    wallets = [create_account(client, f"demo wallet {n}") for n in range(DEPOSITS)]
+    requests = [(w, f"/accounts/{w}/deposits", {"amount_paise": 100}) for w in wallets]
+    responses, seconds = send_at_once(client, requests)
+    sources = sorted(
+        {json.loads(body)["from_account_id"] for outcome, body in responses if outcome == "HTTP 201"}
+    )
+    passed = report(
+        responses, {"Wallets": wallets, "External accounts": sources}, expected=DEPOSITS
+    )
+    print(f"  External accounts used: {len(sources)}")
+    print(f"  Time for the deposits:  {seconds:.2f} s")
+    return passed
+
+
 def reconciliation_ok(client: httpx2.Client) -> bool:
     response = client.get("/reconciliation")
     response.raise_for_status()
@@ -178,7 +215,7 @@ def main() -> int:
     base_url = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
     results = []
     with httpx2.Client(base_url=base_url, timeout=60) as client:
-        for scenario in (overspend, both_directions, same_key):
+        for scenario in (overspend, both_directions, same_key, many_deposits):
             results.append(scenario(client))
             print(f"  {'PASS' if results[-1] else 'FAIL'}")
         results.append(reconciliation_ok(client))

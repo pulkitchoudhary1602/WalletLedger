@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Connection, func, select
 
 from app.models import Account, IdempotencyKey, LedgerEntry, Transfer
-from tests.helpers import balance, create_account, post
+from tests.helpers import balance, create_account, deposit_sources, post
 
 
 def external_account(connection: Connection):
@@ -35,18 +35,28 @@ def row_counts(connection: Connection) -> tuple[int, int]:
     )
 
 
-def test_deposit_moves_money_from_external(client: TestClient, connection: Connection):
+def system_balances(connection: Connection) -> dict[int, int]:
+    rows = connection.execute(
+        select(Account.id, Account.balance_paise).where(Account.account_type == "system")
+    )
+    return {account_id: balance for account_id, balance in rows}
+
+
+def test_deposit_moves_money_from_an_external_account(
+    client: TestClient, connection: Connection
+):
     alice = create_account(client, "alice")
-    external_before = external_account(connection)
+    before = system_balances(connection)
 
     response = post(client, f"/accounts/{alice}/deposits", {"amount_paise": 500})
 
     assert response.status_code == 201
     assert balance(client, alice) == 500
-    external_after = external_account(connection)
-    assert external_after.balance_paise == external_before.balance_paise - 500
+    source = response.json()["from_account_id"]
+    after = system_balances(connection)
+    assert after == before | {source: before[source] - 500}
     assert entries(connection, response.json()["id"]) == {
-        (external_after.id, "debit", 500),
+        (source, "debit", 500),
         (alice, "credit", 500),
     }
 
@@ -89,8 +99,9 @@ def test_entries_store_the_balance_after(client: TestClient, connection: Connect
 
     assert stored(alice) == [("credit", 500), ("debit", 300), ("credit", 350)]
     assert stored(bob) == [("credit", 200), ("debit", 150)]
-    external = external_account(connection)
-    assert stored(external.id)[-1] == ("debit", external.balance_paise)
+    [source] = deposit_sources(connection, alice)
+    source_balance = system_balances(connection)[source]
+    assert stored(source)[-1] == ("debit", source_balance)
 
 
 def test_insufficient_funds_writes_nothing(client: TestClient, connection: Connection):

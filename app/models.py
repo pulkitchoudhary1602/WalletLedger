@@ -98,6 +98,18 @@ class IdempotencyKey(Base):
     # For deleting expired keys: see app/cleanup.py.
     __table_args__ = (Index("ix_idempotency_keys_created_at", "created_at"),)
 
+    # A key belongs to an account: the sender of a transfer, the wallet of a
+    # deposit. The same key string can be used by different accounts.
+    # The foreign key is checked at commit; see migration 0006 for why.
+    owner_account_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "accounts.id",
+            name="fk_idempotency_keys_owner_account_id",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        primary_key=True,
+    )
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     request_hash: Mapped[str] = mapped_column(Text)
     transfer_id: Mapped[int | None] = mapped_column(ForeignKey("transfers.id"))

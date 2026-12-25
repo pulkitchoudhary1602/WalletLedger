@@ -65,7 +65,7 @@ class ReconciliationCheck(BaseModel):
 class ReconciliationProblem(BaseModel):
     check: str
     total: int  # how many records failed; ids lists at most the first 100
-    ids: list[int | str]  # idempotency keys are text
+    ids: list[int | str]  # idempotency keys are reported as 'owner:key'
     detail: str | None = None
 
 

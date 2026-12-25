@@ -57,13 +57,22 @@ Interactive API docs are at http://127.0.0.1:8000/docs.
 | `POST /transfers` | `from_account_id`, `to_account_id`, `amount_paise` | Move money between user accounts |
 
 Deposits and transfers require an `Idempotency-Key` header of 1-255 characters.
-Use a new key, such as a UUID, for each new operation, and the same key to retry it:
+Use a new key, such as a UUID, for each new operation, and the same key to retry it.
+
+Each key belongs to an account: the sender for a transfer, the wallet for a
+deposit. "Same key" below means the same key string for the same account; two
+accounts can use the same string without affecting each other.
 
 - Same key, same request: returns the original response without moving money again.
-- Same key, different request: rejected with 422.
+- Same key, different request (another amount, account or endpoint): rejected with 422.
 - A failed request does not use up its key, so it can be retried with the same one.
 - Keys are deleted after 24 hours by a cleanup script (see below). After that, the
   same key counts as new and moves money again.
+
+Scoping keys per account only prevents accidental collisions between accounts
+that happen to pick the same key. It is not security: the API has no
+authentication, so anyone can name any account in a request. Clients should
+still use a random UUID for every new operation.
 
 ```powershell
 $headers = @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }
@@ -118,7 +127,7 @@ consistent snapshot:
 | `idempotency_key_transfer` | An idempotency key points to a missing transfer |
 
 Each problem names its check, the total number of failures and up to 100 ids
-(idempotency keys for the last check). The same checks run without the server:
+(`owner:key` for the last check). The same checks run without the server:
 
 ```powershell
 python -m scripts.reconcile  # prints the report; exits with 1 if not ok
@@ -204,8 +213,7 @@ applied. They roll back their data.
 
 ## Concurrency demo
 
-With the server running, the demo sends simultaneous requests in four scenarios,
-50 at a time in the first three:
+With the server running, the demo sends simultaneous requests in five scenarios:
 
 1. **Overspend:** one account sends to several receivers but can afford only one
    transfer. PASS needs exactly 1 success and balances that match the ledger.
@@ -218,6 +226,10 @@ With the server running, the demo sends simultaneous requests in four scenarios,
 4. **Many deposits:** 200 simultaneous deposits into 200 different wallets. PASS
    needs every deposit to succeed and balances that match the ledger. It prints
    how many external accounts were used and how long the deposits took.
+5. **Key per account:** one key string is sent 50 times by one account and once
+   by each of 50 other accounts, all at once. PASS needs exactly 1 transfer and
+   identical responses for the repeated account, 1 transfer for each of the
+   others, and balances that match the ledger.
 
 Finally it calls `GET /reconciliation`, which must report ok for the whole
 database.

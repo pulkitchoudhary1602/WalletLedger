@@ -4,6 +4,7 @@ Scenario 1: one sender, several receivers, and money for only one transfer.
 Scenario 2: two funded accounts sending to each other at the same time.
 Scenario 3: the same request repeated with one Idempotency-Key.
 Scenario 4: many deposits into different wallets at once, timed.
+Scenario 5: one key string used by one account many times and by many accounts once.
 Finally, GET /reconciliation must report that the whole database is consistent.
 
 Run from the project root:
@@ -199,6 +200,43 @@ def many_deposits(client: httpx2.Client) -> bool:
     return passed
 
 
+def key_per_account(client: httpx2.Client) -> bool:
+    print(
+        f"Scenario 5: one key, sent {REQUESTS} times by one account and once by each "
+        f"of {REQUESTS} others, all at once"
+    )
+    # Keys belong to the sender: the repeats are one transfer, the others are
+    # independent transfers that happen to use the same key string.
+    receiver = create_account(client, "demo key receiver")
+    repeater = create_account(client, "demo key repeater", deposit_paise=10_000)
+    others = [
+        create_account(client, f"demo key sender {n}", deposit_paise=1_000)
+        for n in range(REQUESTS)
+    ]
+    pairs = [(repeater, receiver)] * REQUESTS + [(sender, receiver) for sender in others]
+    responses = send_transfers(client, pairs, amount_paise=100, shared_key=new_key())
+    passed = report(
+        responses,
+        {"Repeater": [repeater], "Other senders": others, "Receiver": [receiver]},
+        expected=2 * REQUESTS,
+    )
+
+    query = (
+        select(Transfer.from_account_id, func.count())
+        .where(Transfer.to_account_id == receiver)
+        .group_by(Transfer.from_account_id)
+    )
+    with SessionLocal() as session:
+        counts = dict(session.execute(query).all())
+    repeater_transfers = counts.get(repeater, 0)
+    others_with_one = sum(counts.get(sender) == 1 for sender in others)
+    distinct = len(set(responses[:REQUESTS]))
+    print(f"  Repeater transfers:    {repeater_transfers} (expected 1)")
+    print(f"  Repeater responses:    {distinct} distinct (expected 1)")
+    print(f"  Others with 1 transfer: {others_with_one} of {REQUESTS}")
+    return passed and repeater_transfers == 1 and distinct == 1 and others_with_one == REQUESTS
+
+
 def reconciliation_ok(client: httpx2.Client) -> bool:
     response = client.get("/reconciliation")
     response.raise_for_status()
@@ -213,7 +251,7 @@ def main() -> int:
     base_url = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
     results = []
     with httpx2.Client(base_url=base_url, timeout=60) as client:
-        for scenario in (overspend, both_directions, same_key, many_deposits):
+        for scenario in (overspend, both_directions, same_key, many_deposits, key_per_account):
             results.append(scenario(client))
             print(f"  {'PASS' if results[-1] else 'FAIL'}")
         results.append(reconciliation_ok(client))

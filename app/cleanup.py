@@ -18,8 +18,8 @@ DEFAULT_BATCH_SIZE = 1000
 # waiting for each other or deleting the same rows.
 _DELETE_BATCH = text("""
     DELETE FROM idempotency_keys
-    WHERE key IN (
-        SELECT key FROM idempotency_keys
+    WHERE (owner_account_id, key) IN (
+        SELECT owner_account_id, key FROM idempotency_keys
         WHERE created_at < :cutoff
         LIMIT :batch_size
         FOR UPDATE SKIP LOCKED

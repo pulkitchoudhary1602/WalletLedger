@@ -160,7 +160,7 @@ def _deposit_once(
     request_hash = _hash_request(
         "deposit", account_id=account_id, amount_paise=amount_paise
     )
-    record = _claim_key(session, idempotency_key, request_hash)
+    record = _claim_key(session, account_id, idempotency_key, request_hash)
     if record.response_status is not None:
         return record
 
@@ -183,7 +183,7 @@ def _transfer_once(
         to_account_id=to_account_id,
         amount_paise=amount_paise,
     )
-    record = _claim_key(session, idempotency_key, request_hash)
+    record = _claim_key(session, from_account_id, idempotency_key, request_hash)
     if record.response_status is not None:
         return record
 
@@ -222,25 +222,37 @@ def _hash_request(endpoint: str, **params: int) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _claim_key(session: Session, key: str, request_hash: str) -> IdempotencyKey:
-    """Claim a new key, or return the record of the request that already used it.
+def _claim_key(
+    session: Session, owner_account_id: int, key: str, request_hash: str
+) -> IdempotencyKey:
+    """Claim a new key for its owner, or return the owner's earlier record of it.
 
     A newly claimed record has no response yet. A record from an earlier request
     always has one, because the key and the response are committed together.
+
+    The owner may not exist. The foreign key is only checked at commit, and
+    before any commit the caller looks the owner up and raises AccountNotFound
+    (404), which rolls the claim back. So a missing owner never reaches the
+    foreign key, and the request is never a 500.
     """
     # If another transaction has claimed this key but not finished, this waits for
     # it: after a commit nothing is inserted, after a rollback this claim succeeds.
     claimed = session.scalars(
         insert(IdempotencyKey)
-        .values(key=key, request_hash=request_hash)
-        .on_conflict_do_nothing(index_elements=[IdempotencyKey.key])
+        .values(owner_account_id=owner_account_id, key=key, request_hash=request_hash)
+        .on_conflict_do_nothing(
+            index_elements=[IdempotencyKey.owner_account_id, IdempotencyKey.key]
+        )
         .returning(IdempotencyKey)
     ).one_or_none()
     if claimed is not None:
         return claimed
 
     existing = session.scalars(
-        select(IdempotencyKey).where(IdempotencyKey.key == key)
+        select(IdempotencyKey).where(
+            IdempotencyKey.owner_account_id == owner_account_id,
+            IdempotencyKey.key == key,
+        )
     ).one_or_none()
     if existing is None:
         raise KeyDeletedDuringClaim()

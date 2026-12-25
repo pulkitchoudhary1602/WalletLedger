@@ -63,7 +63,7 @@ ID_CHECKS = {
         SELECT id FROM accounts WHERE account_type = 'user' AND balance_paise < 0
     """,
     "idempotency_key_transfer": """
-        SELECT k.key AS id
+        SELECT k.owner_account_id || ':' || k.key AS id
         FROM idempotency_keys k
         LEFT JOIN transfers t ON t.id = k.transfer_id
         WHERE k.transfer_id IS NOT NULL AND t.id IS NULL

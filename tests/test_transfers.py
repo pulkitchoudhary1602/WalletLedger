@@ -187,8 +187,10 @@ def test_key_reused_for_a_different_request_is_rejected(
     counts_before = row_counts(connection)
 
     different_amount = post(client, "/transfers", body | {"amount_paise": 201}, key)
+    # The key belongs to Alice, the sender, so a deposit into Alice is the same
+    # owner with a different endpoint.
     different_endpoint = post(
-        client, f"/accounts/{bob}/deposits", {"amount_paise": 200}, key
+        client, f"/accounts/{alice}/deposits", {"amount_paise": 200}, key
     )
 
     for response in (different_amount, different_endpoint):

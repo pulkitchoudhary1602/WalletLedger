@@ -4,7 +4,8 @@ FastAPI and PostgreSQL 16 service. It has user accounts, deposits and
 transfers, recorded as double-entry ledger entries. All amounts are integer paise.
 
 Transfers are safe under concurrent requests: each one locks both account rows, in
-ascending id order, before it checks funds and updates balances.
+ascending id order, before it checks funds and updates balances. The
+[Design notes](#design-notes) at the end explain why the code works this way.
 
 ## Requirements
 
@@ -136,7 +137,7 @@ python -m scripts.reconcile  # prints the report; exits with 1 if not ok
 ### Retries
 
 Deposits and transfers are retried up to 3 times, with a short random pause
-between attempts, when PostgreSQL reports that the transaction lost a race:
+between attempts, when the transaction lost a race with another one:
 
 - `deadlock_detected` (40P01) or `serialization_failure` (40001).
 - The idempotency key was deleted by the cleanup script between being found
@@ -169,8 +170,8 @@ fail after 30 seconds. `tests/test_pool_starvation.py` checks this.
 
 ## Idempotency key cleanup
 
-Every deposit and transfer stores its key, so the table grows forever unless old
-keys are deleted. The retention window is how long a client can safely retry: a
+Every successful deposit and transfer stores its key, so the table grows forever
+unless old keys are deleted. The retention window is how long a client can safely retry: a
 retry within the window returns the original response, but after the key is
 deleted the same key is treated as a new request and moves money again. Clients
 must therefore not retry requests older than the window. Transfers and ledger
@@ -209,7 +210,8 @@ pytest
 ```
 
 All tests except the health test need the database running with migrations
-applied. They roll back their data.
+applied. They leave no data behind: most run inside a transaction that is rolled
+back, and the pool test only reads.
 
 ## Concurrency demo
 
@@ -262,3 +264,181 @@ alembic current         # show the applied migration
 docker compose down     # stop the database and keep its data
 docker compose down -v  # stop the database and DELETE its data
 ```
+
+## Design notes
+
+Figures marked "measured during development" come from demo runs during
+development; they are not re-run automatically.
+
+### 1. Money is integer paise
+
+Amounts are whole paise (₹1 = 100 paise) in `BIGINT` columns. Floats cannot
+store most decimal fractions exactly: in Python, `0.1 + 0.2` is
+`0.30000000000000004`. In paise, ₹0.10 + ₹0.20 is `10 + 20 = 30`, exactly. The
+API rejects `10.5` and `"100"` rather than converting them, and caps a transfer
+at 1,000,000,000 paise (₹1 crore).
+
+### 2. Double-entry ledger
+
+Each money movement is one `transfers` row plus two `ledger_entries` rows: a
+**debit** (money out) from the sender and a **credit** (money in) to the
+receiver, for the same amount. A trigger rejects every `UPDATE`, `DELETE` and
+`TRUNCATE` on `ledger_entries`, so entries are append-only. A mistake is fixed
+by a new transfer in the opposite direction, which keeps both in the history.
+
+Deposits come from **system accounts** (`external` to `external-10`), which
+stand for money outside the system and may go negative. A 500-paise deposit
+debits `external-3` (now -500) and credits the wallet (now +500). Every transfer
+adds and subtracts the same amount, so all balances always sum to 0.
+
+`accounts.balance_paise` and `ledger_entries.balance_after_paise` are **derived
+data**: they could be recomputed from the entries and are stored for fast reads.
+Reconciliation checks that they still agree with the ledger.
+
+### 3. The lost update and row locks
+
+A **lost update** is when two transactions read the same value, both compute a
+new one, and the second write overwrites the first. The first version read
+balances without locks: two 8000-paise transfers from a 10000-paise wallet could
+both read 10000, both pass the funds check, and both write 2000. Of 50
+simultaneous transfers, 4 succeeded instead of 1 (measured during development).
+
+`_lock_accounts` now runs `SELECT ... FOR UPDATE` on both account rows. Any other
+transaction that tries to lock or change a locked row waits until this one ends.
+Plain reads do not wait; they see the last committed values. Afterwards 15 of
+15 demo runs passed (measured during development).
+
+- **Both rows**, because both balances are read, changed and written back.
+- **Before reading balances**, so the funds check and the new balances use values
+  that cannot change before the commit.
+- **Ascending id order**, against deadlocks. A **deadlock** is two transactions
+  each waiting for a lock the other holds: if A→B locked A then B while B→A
+  locked B then A, each could hold one row and wait for the other until
+  PostgreSQL cancels one. When both lock the lower id first, the second just
+  waits. Without the ordering there were 135 deadlocks over 3 demo runs
+  (measured during development).
+
+### 4. Idempotency
+
+An operation is **idempotent** if doing it twice has the same effect as once.
+The risk is a lost reply: the server commits, the response never arrives, the
+client sends again, and the money moves twice.
+
+So the first step of the transaction claims the client's `Idempotency-Key` with
+`INSERT ... ON CONFLICT DO NOTHING`, and the same transaction saves the response
+and commits once. If another request holds the key uncommitted, PostgreSQL makes
+the insert wait, then it either finds the key (a replay) or claims it. A key is
+never committed without its transfer and response. A failed request, for
+example 409, rolls the key back too, so it can be retried with the same key.
+Checking for the key first and inserting it later failed 3 of 3 demo runs
+(measured during development).
+
+Each key stores a SHA-256 hash of the endpoint, account ids and amount: the
+same key with a different request gets 422. A replay returns the stored status
+and body, byte for byte, without touching balances. Keys older than 24 hours are
+deleted by the cleanup script. After that, the same key moves money again.
+
+Keys belong to the sender of a transfer or the wallet of a deposit, so two
+accounts that pick the same key do not collide. That is not security: without
+authentication, anyone can name any account.
+
+### 5. Retries
+
+`run_with_retry` makes up to 3 attempts with a random 10-50 ms pause (times the
+attempt number). It retries only `deadlock_detected` (40P01),
+`serialization_failure` (40001) and a key that vanished between claim and
+read-back. A serialization failure only happens at stricter **isolation
+levels** (rules for what a transaction sees of concurrent ones) than the
+default READ COMMITTED that transfers use, so that one is a safety net.
+
+It rolls back and repeats the whole transaction, because PostgreSQL undoes every
+statement of a cancelled transaction: there is nothing to resume. After 3
+failures the client gets 503 with `Retry-After: 1`. Retries do not replace lock
+ordering: a retried transaction can deadlock again, and each retry costs time.
+
+### 6. Reconciliation
+
+`GET /reconciliation` runs the seven checks in the table above. It recomputes
+from `ledger_entries`, the source of truth, and compares with the derived data.
+It only reports and never repairs: a smoke alarm, not a sprinkler. A mismatch
+means a bug, and an automatic fix could hide it. All checks run in one read-only
+REPEATABLE READ transaction, so they see the same snapshot. A transfer
+committing between two checks cannot cause a false alarm, and a check cannot
+change data.
+
+### 7. Scaling decisions
+
+- **Ten external accounts.** Each deposit locks its external account. With one,
+  all deposits would queue behind one lock, so each picks one of ten at random.
+- **Stored `balance_after_paise` and keyset pagination.** Each entry stores its
+  running balance, computed under the locks. A statement page is
+  `WHERE account_id = ? AND id > after_id ORDER BY id LIMIT n + 1` on the
+  `(account_id, id)` index, so it reads only that page. The extra row shows
+  whether a next page exists. With `OFFSET`, the database would read and discard
+  every skipped row. The old query summed the whole history for each page.
+- **Pool starvation.** 300 simultaneous requests stalled with 15 pool
+  connections and 40 worker threads (measured during development). Sessions
+  stayed open until the response was sent, and FastAPI validates a sync
+  endpoint's response in a worker thread. So 15 requests held connections while
+  waiting for a thread, and all 40 threads waited for a connection. Endpoints now
+  close their session with `with` before returning. `tests/test_pool_starvation.py`
+  guards against a regression.
+
+### 8. Subtle details worth knowing
+
+- **Deferred foreign key.** `idempotency_keys.owner_account_id` references
+  `accounts`. Checked at the claim, it would take a shared lock on the owner's
+  row. Two requests could each hold that lock while waiting to upgrade to
+  `FOR UPDATE` in `_lock_accounts`. As `DEFERRABLE INITIALLY DEFERRED` it is
+  checked at commit, when this transaction already holds the row. Immediate: 269
+  deadlocks over 2 demo runs; deferred: 0 (measured during development).
+- **`populate_existing`.** `_require_user_account` may already have loaded the
+  account. A session keeps one object per row and does not overwrite loaded
+  values unless told to, so `populate_existing` makes the locked `SELECT`
+  refresh the balance.
+- **Tests in rolled-back transactions.** API tests run inside one outer
+  transaction that is rolled back at the end. The app's sessions work inside it
+  with savepoints, so `commit()` and a retry's rollback behave as in production,
+  yet nothing is left behind. The pool test uses its own small pool and only
+  reads.
+
+### 9. Not handled
+
+- **No authentication**: anyone can move money from any account, and keys
+  protect nothing. Fix: authenticate clients and check that they own the sending
+  account or wallet.
+- **No reversal endpoint**: a wrong transfer cannot be undone through the API,
+  and a deposit not at all, since transfers into system accounts are rejected.
+  Fix: an endpoint that posts the opposite transfer for a transfer id.
+- **One-process connection budget**: 15 connections per process against
+  PostgreSQL's 100 allows at most 6 processes. Fix: a configurable pool size, or
+  a pooler such as PgBouncer.
+- **Cleanup race window**: a retry that arrives after its key was deleted (older
+  than 24 hours, or just as cleanup runs) moves money again. Fix: keep keys
+  longer than any client retries, and tell clients the limit.
+
+### 10. Walk through one transfer
+
+1. FastAPI validates the `TransferCreate` body and the 1-255 character
+   `Idempotency-Key` header. Bad input gets 422 before the database is touched.
+2. `create_transfer` opens `with new_session() as session`.
+3. `services.transfer_between_users` calls `run_with_retry`, which calls
+   `_transfer_once`.
+4. `_hash_request` hashes the endpoint, ids and amount.
+5. `_claim_key` inserts `(from_account_id, key)` with `ON CONFLICT DO NOTHING`.
+   For an existing key with the same hash, the stored record is returned (go to
+   step 11). A different hash gets 422.
+6. `_require_user_account` checks both accounts: 404 if missing, 400 if system.
+7. `_post_transfer` rejects the same account twice (400). Then `_lock_accounts`
+   locks both rows with `SELECT ... FOR UPDATE`, lower id first.
+8. The funds check runs on the locked balance: 409 if too low.
+9. The transfer row is inserted, and the new balances and the debit and credit
+   entries, each with `balance_after_paise`, are added to the session.
+10. `_save_response_and_commit` stores the transfer id, status 201 and body on
+    the key, and commits. The commit writes everything, checks the deferred
+    foreign key and releases the locks. The record is then re-read as stored.
+11. `stored_response` builds the response, the `with` block closes the session
+    and frees its connection, and FastAPI sends 201.
+
+A business error rolls everything back, key included, and returns its status
+code. A deadlock or vanished key restarts from step 4.

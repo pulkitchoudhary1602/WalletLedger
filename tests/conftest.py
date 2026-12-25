@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Connection
 from sqlalchemy.orm import Session
 
-from app.db import engine, get_session
+from app.db import engine, get_session, get_snapshot_session
 from app.main import app
 
 
@@ -31,6 +31,10 @@ def client(connection: Connection) -> Iterator[TestClient]:
         ) as session:
             yield session
 
+    # Requests share the test's connection, so they see its uncommitted data. The
+    # reconciliation endpoint therefore runs in this transaction, not a fresh
+    # REPEATABLE READ one.
     app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[get_snapshot_session] = override_get_session
     yield TestClient(app)
     app.dependency_overrides.clear()

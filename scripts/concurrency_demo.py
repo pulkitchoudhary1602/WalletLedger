@@ -3,6 +3,7 @@
 Scenario 1: one sender, several receivers, and money for only one transfer.
 Scenario 2: two funded accounts sending to each other at the same time.
 Scenario 3: the same request repeated with one Idempotency-Key.
+Finally, GET /reconciliation must report that the whole database is consistent.
 
 Run from the project root:
 
@@ -163,6 +164,16 @@ def same_key(client: httpx2.Client) -> bool:
     return passed and transfers == 1 and distinct == 1
 
 
+def reconciliation_ok(client: httpx2.Client) -> bool:
+    response = client.get("/reconciliation")
+    response.raise_for_status()
+    report = response.json()
+    print(f"Reconciliation: {'ok' if report['ok'] else 'NOT ok'}")
+    for problem in report["problems"]:
+        print(f"  {problem}")
+    return report["ok"]
+
+
 def main() -> int:
     base_url = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
     results = []
@@ -170,6 +181,7 @@ def main() -> int:
         for scenario in (overspend, both_directions, same_key):
             results.append(scenario(client))
             print(f"  {'PASS' if results[-1] else 'FAIL'}")
+        results.append(reconciliation_ok(client))
     print("PASS" if all(results) else "FAIL")
     return 0 if all(results) else 1
 

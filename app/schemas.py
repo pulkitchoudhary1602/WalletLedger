@@ -57,6 +57,24 @@ class Statement(BaseModel):
     next_after_id: int | None
 
 
+class ReconciliationCheck(BaseModel):
+    name: str
+    ok: bool
+
+
+class ReconciliationProblem(BaseModel):
+    check: str
+    total: int  # how many records failed; ids lists at most the first 100
+    ids: list[int | str]  # idempotency keys are text
+    detail: str | None = None
+
+
+class Reconciliation(BaseModel):
+    ok: bool
+    checks: list[ReconciliationCheck]
+    problems: list[ReconciliationProblem]
+
+
 class TransferOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -53,6 +53,7 @@ Interactive API docs are at http://127.0.0.1:8000/docs.
 | `GET /accounts/{id}` | | Show id, name and balance |
 | `GET /accounts/{id}/statement` | | List ledger entries with a running balance |
 | `POST /accounts/{id}/deposits` | `amount_paise` | Deposit from the `external` system account |
+| `GET /reconciliation` | | Check that balances, transfers and ledger agree |
 | `POST /transfers` | `from_account_id`, `to_account_id`, `amount_paise` | Move money between user accounts |
 
 Deposits and transfers require an `Idempotency-Key` header of 1-255 characters.
@@ -82,6 +83,28 @@ Each entry has `id`, `transfer_id`, `direction`, `amount_paise`, `created_at`,
 after that entry. The response also has the account's current `balance_paise`,
 read in the same query as the entries.
 
+### Reconciliation
+
+`GET /reconciliation` returns `{"ok": ..., "checks": [...], "problems": [...]}`.
+All checks run in one read-only REPEATABLE READ transaction, so they see one
+consistent snapshot:
+
+| Check | Fails when |
+|---|---|
+| `ledger_balanced` | Total debits differ from total credits |
+| `balances_sum_to_zero` | All account balances together are not 0 |
+| `transfer_entries` | A transfer lacks exactly one debit from its source and one credit to its destination, both for its amount |
+| `account_balance` | An account's stored balance differs from its credits minus debits |
+| `no_negative_user_balance` | A user account is below 0 |
+| `idempotency_key_transfer` | An idempotency key points to a missing transfer |
+
+Each problem names its check, the total number of failures and up to 100 ids
+(idempotency keys for the last check). The same checks run without the server:
+
+```powershell
+python -m scripts.reconcile  # prints the report; exits with 1 if not ok
+```
+
 ## Test
 
 ```powershell
@@ -104,6 +127,9 @@ three scenarios:
 3. **Same key:** one transfer is sent 50 times with the same `Idempotency-Key`.
    PASS needs exactly 1 transfer, identical responses and balances that match the
    ledger.
+
+Finally it calls `GET /reconciliation`, which must report ok for the whole
+database.
 
 ```powershell
 python -m scripts.concurrency_demo  # optional argument: base URL of the server

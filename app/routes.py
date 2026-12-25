@@ -4,14 +4,15 @@ from fastapi import APIRouter, Depends, Header, Path, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app import services
-from app.db import get_session
+from app import reconciliation, services
+from app.db import get_session, get_snapshot_session
 from app.models import Account, IdempotencyKey
 from app.schemas import (
     MAX_BIGINT,
     AccountCreate,
     AccountOut,
     DepositCreate,
+    Reconciliation,
     Statement,
     TransferCreate,
     TransferOut,
@@ -50,6 +51,13 @@ def read_statement(
     after_id: Annotated[int | None, Query(ge=1, le=MAX_BIGINT)] = None,
 ) -> Statement:
     return services.get_statement(session, account_id, limit, after_id)
+
+
+@router.get("/reconciliation", response_model=Reconciliation)
+def reconcile(
+    session: Annotated[Session, Depends(get_snapshot_session)],
+) -> Reconciliation:
+    return reconciliation.run_checks(session)
 
 
 @router.post(

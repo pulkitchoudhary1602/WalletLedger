@@ -1,7 +1,7 @@
 import hashlib
 import json
 
-from sqlalchemy import BigInteger, case, cast, func, select, true
+from sqlalchemy import case, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -69,11 +69,10 @@ def get_statement(
     One SQL statement reads the page and the current balance, so both come from
     the same snapshot even if a transfer commits meanwhile.
     """
-    signed_amount = case(
-        (LedgerEntry.direction == "credit", LedgerEntry.amount_paise),
-        else_=-LedgerEntry.amount_paise,
-    )
-    history = (
+    # Each entry stores the balance after it, so only this page's rows are read,
+    # through the (account_id, id) index. One extra row tells us whether there is
+    # another page.
+    page = (
         select(
             LedgerEntry.id,
             LedgerEntry.transfer_id,
@@ -84,21 +83,14 @@ def get_statement(
                 (LedgerEntry.direction == "debit", Transfer.to_account_id),
                 else_=Transfer.from_account_id,
             ).label("counterparty_account_id"),
-            # Running total over the account's whole history, so the balance is
-            # right on every page. SUM of BIGINT is NUMERIC in PostgreSQL, so cast.
-            cast(func.sum(signed_amount).over(order_by=LedgerEntry.id), BigInteger)
-            .label("balance_after_paise"),
+            LedgerEntry.balance_after_paise,
         )
         .join(Transfer, Transfer.id == LedgerEntry.transfer_id)
         .where(LedgerEntry.account_id == account_id)
-        .subquery()
     )
-    # Filter after the window has run, so earlier entries still count. One extra
-    # row tells us whether there is another page.
-    page = select(history)
     if after_id is not None:
-        page = page.where(history.c.id > after_id)
-    page = page.order_by(history.c.id).limit(limit + 1).subquery()
+        page = page.where(LedgerEntry.id > after_id)
+    page = page.order_by(LedgerEntry.id).limit(limit + 1).subquery()
 
     # LEFT JOIN, so an account with no entries in the page still returns its row.
     rows = session.execute(
@@ -305,6 +297,11 @@ def _post_transfer(
     session.add(transfer)
     session.flush()  # assigns transfer.id
 
+    source.balance_paise = source.balance_paise - amount_paise
+    destination.balance_paise = destination.balance_paise + amount_paise
+    # Both rows are still locked, so these are the balances right after this
+    # transfer, and the entries get higher ids than any earlier entry of these
+    # accounts.
     session.add_all(
         [
             LedgerEntry(
@@ -312,15 +309,15 @@ def _post_transfer(
                 account_id=from_account_id,
                 direction="debit",
                 amount_paise=amount_paise,
+                balance_after_paise=source.balance_paise,
             ),
             LedgerEntry(
                 transfer_id=transfer.id,
                 account_id=to_account_id,
                 direction="credit",
                 amount_paise=amount_paise,
+                balance_after_paise=destination.balance_paise,
             ),
         ]
     )
-    source.balance_paise = source.balance_paise - amount_paise
-    destination.balance_paise = destination.balance_paise + amount_paise
     return transfer

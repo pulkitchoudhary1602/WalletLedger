@@ -72,6 +72,27 @@ def test_transfer_moves_money_between_users(
     }
 
 
+def test_entries_store_the_balance_after(client: TestClient, connection: Connection):
+    alice = create_account(client, "alice", balance_paise=500)
+    bob = create_account(client, "bob")
+    for sender, receiver, amount in ((alice, bob, 200), (bob, alice, 50)):
+        body = {"from_account_id": sender, "to_account_id": receiver, "amount_paise": amount}
+        assert post(client, "/transfers", body).status_code == 201
+
+    def stored(account_id: int) -> list[tuple[str, int]]:
+        rows = connection.execute(
+            select(LedgerEntry.direction, LedgerEntry.balance_after_paise)
+            .where(LedgerEntry.account_id == account_id)
+            .order_by(LedgerEntry.id)
+        )
+        return [tuple(row) for row in rows]
+
+    assert stored(alice) == [("credit", 500), ("debit", 300), ("credit", 350)]
+    assert stored(bob) == [("credit", 200), ("debit", 150)]
+    external = external_account(connection)
+    assert stored(external.id)[-1] == ("debit", external.balance_paise)
+
+
 def test_insufficient_funds_writes_nothing(client: TestClient, connection: Connection):
     alice = create_account(client, "alice", balance_paise=100)
     bob = create_account(client, "bob")

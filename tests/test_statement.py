@@ -3,7 +3,7 @@ applied. The fixtures in conftest.py roll back their data."""
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, func, select
+from sqlalchemy import Connection, func, select, text
 
 from app.models import Account, LedgerEntry
 from tests.helpers import balance, create_account, post
@@ -138,3 +138,31 @@ def test_unknown_account_returns_404(client: TestClient):
 
     assert response.status_code == 404
     assert response.json() == {"detail": f"Account {2**63 - 1} not found"}
+
+
+def test_statement_matches_the_old_window_function(
+    client: TestClient, connection: Connection, alice_and_bob: tuple[int, int]
+):
+    """The stored balances give the same output as the running sum used before."""
+    for account_id in (*alice_and_bob, external_id(connection)):
+        expected = connection.execute(
+            text("""
+                SELECT id, sum(CASE WHEN direction = 'credit' THEN amount_paise
+                                    ELSE -amount_paise END)
+                           OVER (ORDER BY id)::bigint
+                FROM ledger_entries WHERE account_id = :account_id ORDER BY id
+            """),
+            {"account_id": account_id},
+        ).all()
+        entries, after = [], None
+        while True:
+            params = {"limit": 3} | ({"after_id": after} if after else {})
+            page = statement(client, account_id, **params)
+            entries += page["entries"]
+            after = page["next_after_id"]
+            if after is None:
+                break
+
+        assert [(e["id"], e["balance_after_paise"]) for e in entries] == [
+            tuple(row) for row in expected
+        ]

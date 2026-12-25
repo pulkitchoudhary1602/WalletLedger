@@ -85,6 +85,10 @@ Each entry has `id`, `transfer_id`, `direction`, `amount_paise`, `created_at`,
 after that entry. The response also has the account's current `balance_paise`,
 read in the same query as the entries.
 
+Each ledger entry stores `balance_after_paise` when it is written, while both
+accounts are locked. A page therefore reads only its own rows, however long the
+account's history is.
+
 ### Reconciliation
 
 `GET /reconciliation` returns `{"ok": ..., "checks": [...], "problems": [...]}`.
@@ -97,6 +101,7 @@ consistent snapshot:
 | `balances_sum_to_zero` | All account balances together are not 0 |
 | `transfer_entries` | A transfer lacks exactly one debit from its source and one credit to its destination, both for its amount |
 | `account_balance` | An account's stored balance differs from its credits minus debits |
+| `entry_running_balance` | An entry's `balance_after_paise` is not the previous entry's (0 for the first) plus or minus its amount, or an account's last entry differs from its balance. Reports entry ids; one wrong value also flags the entry after it |
 | `no_negative_user_balance` | A user account is below 0 |
 | `idempotency_key_transfer` | An idempotency key points to a missing transfer |
 

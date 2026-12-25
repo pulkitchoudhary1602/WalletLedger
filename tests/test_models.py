@@ -45,6 +45,7 @@ def test_ledger_entry_cannot_be_updated(session: Session):
         account_id=sender.id,
         direction="debit",
         amount_paise=100,
+        balance_after_paise=400,
     )
     session.add(entry)
     session.flush()

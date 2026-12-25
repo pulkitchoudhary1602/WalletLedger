@@ -41,6 +41,24 @@ ID_CHECKS = {
         ) l ON l.account_id = a.id
         WHERE a.balance_paise <> coalesce(l.ledger_balance, 0)
     """,
+    # Each entry's stored balance must follow from the previous entry of the same
+    # account (0 before the first), and the last one must match the account.
+    # Reports entry ids. One wrong value also flags the entry after it.
+    "entry_running_balance": """
+        SELECT x.id
+        FROM (
+            SELECT e.id, e.account_id, e.balance_after_paise,
+                   coalesce(lag(e.balance_after_paise) OVER w, 0)
+                       + CASE WHEN e.direction = 'credit' THEN e.amount_paise
+                              ELSE -e.amount_paise END AS expected,
+                   lead(e.id) OVER w IS NULL AS is_last
+            FROM ledger_entries e
+            WINDOW w AS (PARTITION BY e.account_id ORDER BY e.id)
+        ) x
+        JOIN accounts a ON a.id = x.account_id
+        WHERE x.balance_after_paise <> x.expected
+           OR (x.is_last AND x.balance_after_paise <> a.balance_paise)
+    """,
     "no_negative_user_balance": """
         SELECT id FROM accounts WHERE account_type = 'user' AND balance_paise < 0
     """,

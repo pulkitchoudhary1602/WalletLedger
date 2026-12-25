@@ -107,6 +107,24 @@ Each problem names its check, the total number of failures and up to 100 ids
 python -m scripts.reconcile  # prints the report; exits with 1 if not ok
 ```
 
+### Retries
+
+Deposits and transfers are retried up to 3 times, with a short random pause
+between attempts, when PostgreSQL reports that the transaction lost a race:
+
+- `deadlock_detected` (40P01) or `serialization_failure` (40001).
+- The idempotency key was deleted by the cleanup script between being found
+  and being read back.
+
+Each attempt rolls back and repeats the whole operation, from claiming the key
+to the commit, never a single statement. Nothing else is retried: insufficient
+funds, validation errors, unknown accounts and constraint violations would fail
+the same way again. Each retry is logged as a warning. If all 3 attempts fail,
+the API returns 503 with `Retry-After: 1`, and nothing is written. The client can
+safely retry with the same key.
+
+With the current locking, retries should be rare.
+
 ## Idempotency key cleanup
 
 Every deposit and transfer stores its key, so the table grows forever unless old

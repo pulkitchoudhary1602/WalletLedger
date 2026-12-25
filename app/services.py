@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models import Account, IdempotencyKey, LedgerEntry, Transfer
+from app.retry import RetryableError, run_with_retry
 from app.schemas import Statement, StatementEntry, TransferOut
 
 EXTERNAL_ACCOUNT_NAME = "external"
@@ -35,6 +36,15 @@ class InsufficientFunds(WalletError):
 
 class IdempotencyKeyReused(WalletError):
     status_code = 422
+
+
+class KeyDeletedDuringClaim(RetryableError):
+    """The key existed when claimed but was gone when read back.
+
+    The cleanup script deleted it in between. A new attempt can claim it.
+    """
+
+    reason = "idempotency key deleted during claim"
 
 
 def create_user_account(session: Session, name: str) -> Account:
@@ -125,6 +135,35 @@ def deposit(
     session: Session, idempotency_key: str, account_id: int, amount_paise: int
 ) -> IdempotencyKey:
     """Move money into a user account from the 'external' system account."""
+    return run_with_retry(
+        session,
+        "deposit",
+        lambda: _deposit_once(session, idempotency_key, account_id, amount_paise),
+    )
+
+
+def transfer_between_users(
+    session: Session,
+    idempotency_key: str,
+    from_account_id: int,
+    to_account_id: int,
+    amount_paise: int,
+) -> IdempotencyKey:
+    return run_with_retry(
+        session,
+        "transfer",
+        lambda: _transfer_once(
+            session, idempotency_key, from_account_id, to_account_id, amount_paise
+        ),
+    )
+
+
+# One attempt each: claim the key, lock, transfer, save the response, commit.
+
+
+def _deposit_once(
+    session: Session, idempotency_key: str, account_id: int, amount_paise: int
+) -> IdempotencyKey:
     request_hash = _hash_request(
         "deposit", account_id=account_id, amount_paise=amount_paise
     )
@@ -142,7 +181,7 @@ def deposit(
     return _save_response_and_commit(session, record, transfer)
 
 
-def transfer_between_users(
+def _transfer_once(
     session: Session,
     idempotency_key: str,
     from_account_id: int,
@@ -189,7 +228,9 @@ def _claim_key(session: Session, key: str, request_hash: str) -> IdempotencyKey:
 
     existing = session.scalars(
         select(IdempotencyKey).where(IdempotencyKey.key == key)
-    ).one()
+    ).one_or_none()
+    if existing is None:
+        raise KeyDeletedDuringClaim()
     if existing.request_hash != request_hash:
         raise IdempotencyKeyReused(
             "Idempotency-Key was already used for a different request"

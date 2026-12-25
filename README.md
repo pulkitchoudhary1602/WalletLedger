@@ -142,6 +142,22 @@ safely retry with the same key.
 
 With the current locking, retries should be rare.
 
+### Connections and threads
+
+FastAPI runs sync endpoints on a pool of 40 worker threads. SQLAlchemy's default
+pool allows 15 database connections per server process (5 kept open plus 10
+extra), and a request waits up to 30 seconds for one. PostgreSQL's limit is 100
+connections. When more requests arrive than there are threads and connections,
+they queue and complete.
+
+That works because each endpoint opens its session with `with` and closes it
+before returning, so the connection is free before the response is validated.
+Do not hand endpoints a session from a `yield` dependency instead. Such a
+session stays open until the response has been sent, and FastAPI validates a
+sync endpoint's response in a worker thread. Under load, every thread then
+waits for a connection while every connection waits for a thread, until requests
+fail after 30 seconds. `tests/test_pool_starvation.py` checks this.
+
 ## Idempotency key cleanup
 
 Every deposit and transfer stores its key, so the table grows forever unless old
@@ -199,7 +215,7 @@ With the server running, the demo sends simultaneous requests in four scenarios,
 3. **Same key:** one transfer is sent 50 times with the same `Idempotency-Key`.
    PASS needs exactly 1 transfer, identical responses and balances that match the
    ledger.
-4. **Many deposits:** 100 simultaneous deposits into 100 different wallets. PASS
+4. **Many deposits:** 200 simultaneous deposits into 200 different wallets. PASS
    needs every deposit to succeed and balances that match the ledger. It prints
    how many external accounts were used and how long the deposits took.
 

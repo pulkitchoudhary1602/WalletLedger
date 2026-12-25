@@ -29,9 +29,7 @@ from app.db import SessionLocal
 from app.models import Account, LedgerEntry, Transfer
 
 REQUESTS = 50
-# Above about 150 simultaneous requests the server can stall on database
-# connections, so this stays below that.
-DEPOSITS = 100
+DEPOSITS = 200
 
 
 def new_key() -> dict[str, str]:

@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -19,13 +19,22 @@ class Base(DeclarativeBase):
     pass
 
 
-def get_session() -> Iterator[Session]:
-    """One session per request. Closing it rolls back anything uncommitted."""
-    with SessionLocal() as session:
-        yield session
+# Endpoints get a session factory, not a session, and open the session with
+# `with` inside the endpoint, so its connection goes back to the pool before
+# the endpoint returns. A session from a yield dependency would stay open until
+# after the response is sent. For sync endpoints FastAPI validates the response
+# in a worker thread, so a request would hold its connection while it waits for
+# a free thread. Under load, every thread is busy waiting for a connection and
+# nothing moves until the pool times out.
+#
+# These are async only so that FastAPI calls them without using a worker thread.
 
 
-def get_snapshot_session() -> Iterator[Session]:
-    """A read-only REPEATABLE READ session for one request."""
-    with SnapshotSession() as session:
-        yield session
+async def get_session_factory() -> Callable[[], Session]:
+    """Opens a session. Closing it rolls back anything uncommitted."""
+    return SessionLocal
+
+
+async def get_snapshot_session_factory() -> Callable[[], Session]:
+    """Opens a read-only REPEATABLE READ session."""
+    return SnapshotSession
